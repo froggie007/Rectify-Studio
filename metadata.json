@@ -1,0 +1,6 @@
+{
+  "name": "Rectify Studio",
+  "description": "Multi-agent AEO research and content rectification workbench with strict JSON schema validation, approval gating, live web grounding, and model evaluation.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

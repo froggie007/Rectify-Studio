@@ -1,0 +1,616 @@
+import 'dotenv/config';
+import express from 'express';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { fileURLToPath } from 'node:url';
+import {
+  DEFAULT_MODEL,
+  isAgentId,
+  isSupportedModel,
+} from './shared/specs.ts';
+import type {
+  ContentRectifyOutput,
+  CredentialMode,
+  FixtureBundle,
+  ModelId,
+  OrchestratorOutput,
+  RectificationAction,
+  SearchProcessOutput,
+  ThinkingLevel,
+  ToolMode,
+} from './shared/specs.ts';
+import { verifyPublishGate } from './shared/validator.ts';
+import { BUILT_IN_EVALS, evaluateCase } from './shared/evals.ts';
+import type { EvalCase, EvalRunResult } from './shared/evals.ts';
+import { runAgent } from './server/gemini.ts';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+const PORT = 3000;
+const VALID_THINKING_LEVELS = new Set<ThinkingLevel>(['minimal', 'low', 'medium', 'high']);
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function sanitizeFixture(raw: unknown): FixtureBundle | undefined {
+  if (!isPlainObject(raw)) return undefined;
+  const searchResults = Array.isArray(raw.searchResults)
+    ? raw.searchResults
+        .slice(0, 10)
+        .filter(isPlainObject)
+        .map((r) => ({
+          url: String(r.url ?? '').slice(0, 500),
+          title: String(r.title ?? '').slice(0, 300),
+          snippet: String(r.snippet ?? '').slice(0, 1000),
+        }))
+    : [];
+
+  const pages: Record<string, { title: string; content: string; error?: string }> = {};
+  if (isPlainObject(raw.pages)) {
+    const entries = Object.entries(raw.pages).slice(0, 10);
+    for (const [url, val] of entries) {
+      if (!isPlainObject(val)) continue;
+      pages[url.slice(0, 500)] = {
+        title: String(val.title ?? '').slice(0, 300),
+        content: String(val.content ?? '').slice(0, 12000),
+        error: typeof val.error === 'string' ? val.error.slice(0, 400) : undefined,
+      };
+    }
+  }
+
+  return {
+    description: typeof raw.description === 'string' ? raw.description.slice(0, 500) : '',
+    searchResults,
+    pages,
+  };
+}
+
+async function startServer(): Promise<void> {
+  const app = express();
+  app.disable('x-powered-by');
+  app.use(express.json({ limit: '512kb' }));
+
+  // Baseline security headers (omit X-Frame-Options so iframe preview works cleanly)
+  app.use((_req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    next();
+  });
+
+  // -------------------------------------------------------------------------
+  // API Routes
+  // -------------------------------------------------------------------------
+
+  app.get('/api/health', (_req, res) => {
+    res.json({
+      ok: true,
+      serverKeyConfigured: Boolean(process.env.GEMINI_API_KEY?.trim()),
+    });
+  });
+
+  app.post('/api/agents/run', async (req, res) => {
+    const body = req.body;
+    if (!isPlainObject(body)) {
+      res.status(400).json({ error: 'Request body must be a JSON object.' });
+      return;
+    }
+
+    if (!isAgentId(body.agentId)) {
+      res.status(400).json({ error: 'Invalid agentId. Must be orchestrator, search_process, or content_rectify.' });
+      return;
+    }
+
+    const model: ModelId = body.model === undefined ? DEFAULT_MODEL : isSupportedModel(body.model) ? body.model : DEFAULT_MODEL;
+    if (body.model !== undefined && !isSupportedModel(body.model)) {
+      res.status(400).json({ error: `Unsupported model "${String(body.model)}".` });
+      return;
+    }
+
+    let thinkingLevel: ThinkingLevel | undefined;
+    if (body.thinkingLevel !== undefined) {
+      if (typeof body.thinkingLevel !== 'string' || !VALID_THINKING_LEVELS.has(body.thinkingLevel as ThinkingLevel)) {
+        res.status(400).json({ error: 'Invalid thinkingLevel.' });
+        return;
+      }
+      thinkingLevel = body.thinkingLevel as ThinkingLevel;
+    }
+
+    if (!isPlainObject(body.runtimeInput)) {
+      res.status(400).json({ error: 'runtimeInput must be a JSON object.' });
+      return;
+    }
+
+    const toolMode: ToolMode = body.toolMode === 'fixture' ? 'fixture' : 'live';
+    const fixture = toolMode === 'fixture' ? sanitizeFixture(body.fixture) : undefined;
+    const maxRetries = typeof body.maxRetries === 'number' ? Math.min(Math.max(Math.floor(body.maxRetries), 0), 3) : 2;
+
+    try {
+      const result = await runAgent({
+        agentId: body.agentId,
+        model,
+        thinkingLevel,
+        runtimeInput: body.runtimeInput,
+        toolMode,
+        fixture,
+        maxRetries,
+      });
+      res.json(result);
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Unexpected error while running agent.',
+      });
+    }
+  });
+
+  app.post('/api/evals/run', async (req, res) => {
+    const body = req.body;
+    if (!isPlainObject(body)) {
+      res.status(400).json({ error: 'Request body must be a JSON object.' });
+      return;
+    }
+
+    const model: ModelId = body.model === undefined ? DEFAULT_MODEL : isSupportedModel(body.model) ? body.model : DEFAULT_MODEL;
+    if (body.model !== undefined && !isSupportedModel(body.model)) {
+      res.status(400).json({ error: `Unsupported model "${String(body.model)}".` });
+      return;
+    }
+
+    const rawCases = Array.isArray(body.cases) ? body.cases.slice(0, 20) : [];
+    const evalIds = Array.isArray(body.evalIds) ? body.evalIds.slice(0, 20) : [];
+
+    const casesToRun: EvalCase[] = [];
+
+    for (const id of evalIds) {
+      if (typeof id !== 'string') continue;
+      const found = BUILT_IN_EVALS.find((e) => e.id === id);
+      if (found) casesToRun.push(found);
+    }
+
+    for (const candidate of rawCases) {
+      if (!isPlainObject(candidate)) continue;
+      if (typeof candidate.id === 'string') {
+        const builtIn = BUILT_IN_EVALS.find((e) => e.id === candidate.id);
+        if (builtIn) {
+          casesToRun.push(builtIn);
+          continue;
+        }
+      }
+      if (!isAgentId(candidate.agentId) || !isPlainObject(candidate.input)) continue;
+      casesToRun.push({
+        id: String(candidate.id ?? `custom-${casesToRun.length}`).slice(0, 100),
+        agentId: candidate.agentId,
+        name: String(candidate.name ?? 'Custom eval').slice(0, 140),
+        description: String(candidate.description ?? '').slice(0, 400),
+        builtIn: false,
+        toolMode: candidate.toolMode === 'fixture' ? 'fixture' : 'live',
+        input: candidate.input,
+        fixture: candidate.toolMode === 'fixture' ? sanitizeFixture(candidate.fixture) : undefined,
+        expectations: Array.isArray(candidate.expectations)
+          ? candidate.expectations.slice(0, 12).filter(isPlainObject).map((ex) => ({
+              type: String(ex.type) as EvalCase['expectations'][number]['type'],
+              label: String(ex.label ?? ex.type).slice(0, 140),
+              value: ex.value as string | number | boolean | string[] | undefined,
+            }))
+          : [],
+      });
+    }
+
+    if (casesToRun.length === 0) {
+      res.status(400).json({ error: 'Provide at least one valid eval case or evalId.' });
+      return;
+    }
+
+    const results: EvalRunResult[] = [];
+    for (const evalCase of casesToRun) {
+      const runResult = await runAgent({
+        agentId: evalCase.agentId,
+        model,
+        runtimeInput: evalCase.input,
+        toolMode: evalCase.toolMode,
+        fixture: evalCase.fixture,
+        maxRetries: 1,
+      });
+      results.push(evaluateCase(evalCase, runResult));
+    }
+
+    res.json({ model, results });
+  });
+
+  app.post('/api/agents/compare', async (req, res) => {
+    const body = req.body;
+    if (!isPlainObject(body)) {
+      res.status(400).json({ error: 'Request body must be a JSON object.' });
+      return;
+    }
+
+    const rawModels = Array.isArray(body.models) ? body.models : [];
+    const models = Array.from(new Set(rawModels.filter(isSupportedModel))).slice(0, 3);
+    if (models.length < 2) {
+      res.status(400).json({ error: 'Select 2 or 3 supported models to compare.' });
+      return;
+    }
+
+    const evalId = typeof body.evalId === 'string' ? body.evalId : null;
+    const evalCase = evalId ? BUILT_IN_EVALS.find((e) => e.id === evalId) : undefined;
+    if (!evalCase) {
+      res.status(400).json({ error: 'Valid evalId is required for model comparison.' });
+      return;
+    }
+
+    const outcomes = await Promise.all(
+      models.map(async (model) => {
+        const runResult = await runAgent({
+          agentId: evalCase.agentId,
+          model,
+          runtimeInput: evalCase.input,
+          toolMode: evalCase.toolMode,
+          fixture: evalCase.fixture,
+          maxRetries: 1,
+        });
+        return evaluateCase(evalCase, runResult);
+      })
+    );
+
+    res.json({ evalId: evalCase.id, outcomes });
+  });
+
+  // Code-enforced approval & publish gate (dry-run — never writes externally)
+  app.post('/api/publish/verify', (req, res) => {
+    const body = req.body;
+    if (!isPlainObject(body) || !isPlainObject(body.action)) {
+      res.status(400).json({ error: 'Request body must include an action object.' });
+      return;
+    }
+
+    const action = body.action as unknown as RectificationAction;
+    const approved = body.approved === true;
+    const searchReport = isPlainObject(body.searchReport)
+      ? (body.searchReport as unknown as SearchProcessOutput)
+      : null;
+
+    const result = verifyPublishGate({ action, approved, searchReport });
+    res.status(result.statusCode).json(result);
+  });
+
+  // -------------------------------------------------------------------------
+  // Single-writer SQLite queue (mirrors FastAPI audit + pending_actions schema)
+  // -------------------------------------------------------------------------
+
+  const MAX_TURNS = 6;
+  const VALID_CREDENTIAL_MODES = new Set<CredentialMode>(['server_key', 'byok', 'none']);
+  const dbPath = path.resolve(__dirname, 'app.db');
+  const db = new DatabaseSync(dbPath);
+  db.exec('PRAGMA journal_mode = WAL;');
+  db.exec(`CREATE TABLE IF NOT EXISTS audit (
+    id TEXT PRIMARY KEY,
+    ts TEXT,
+    user_id TEXT,
+    agent TEXT,
+    decision TEXT,
+    payload TEXT,
+    status TEXT
+  );`);
+  db.exec(`CREATE TABLE IF NOT EXISTS pending_actions (
+    id TEXT PRIMARY KEY,
+    ts TEXT,
+    user_id TEXT,
+    plan_id TEXT,
+    action TEXT,
+    target_url TEXT,
+    content TEXT,
+    citations TEXT,
+    status TEXT DEFAULT 'pending_approval'
+  );`);
+
+  let writeChain: Promise<void> = Promise.resolve();
+  const enqueueWrite = (fn: () => void): Promise<void> => {
+    const next = writeChain.then(() => {
+      fn();
+    });
+    writeChain = next.catch(() => {});
+    return next;
+  };
+
+  const insertAuditStmt = db.prepare(
+    'INSERT INTO audit (id, ts, user_id, agent, decision, payload, status) VALUES (?, ?, ?, ?, ?, ?, ?)'
+  );
+  const insertPendingActionStmt = db.prepare(
+    'INSERT INTO pending_actions (id, ts, user_id, plan_id, action, target_url, content, citations, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
+  );
+  const updatePendingActionStmt = db.prepare(
+    'UPDATE pending_actions SET status = ? WHERE id = ? AND user_id = ?'
+  );
+
+  const writeAudit = (
+    userId: string,
+    agent: string,
+    decision: string,
+    payload: unknown,
+    status = 'ok'
+  ): Promise<void> =>
+    enqueueWrite(() => {
+      insertAuditStmt.run(
+        crypto.randomUUID(),
+        new Date().toISOString(),
+        userId,
+        agent,
+        decision,
+        JSON.stringify(payload),
+        status
+      );
+    });
+
+  // Bounded orchestration loop matching FastAPI /api/turn contract
+  app.post('/api/turn', async (req, res) => {
+    const body = req.body;
+    if (!isPlainObject(body)) {
+      res.status(400).json({ error: 'Request body must be a JSON object.' });
+      return;
+    }
+
+    const userId = typeof body.user_id === 'string' && body.user_id.trim() ? body.user_id.trim().slice(0, 120) : '';
+    const userRequest = typeof body.user_request === 'string' ? body.user_request : '';
+    const credMode = typeof body.credential_mode === 'string' && VALID_CREDENTIAL_MODES.has(body.credential_mode as CredentialMode)
+      ? (body.credential_mode as CredentialMode)
+      : null;
+
+    if (!userId || !credMode) {
+      res.status(400).json({ error: 'user_id and valid credential_mode ("server_key" | "byok" | "none") are required.' });
+      return;
+    }
+
+    const targetDomain = typeof body.target_domain === 'string' && body.target_domain.trim()
+      ? body.target_domain.trim().slice(0, 255)
+      : null;
+    const model: ModelId = body.model === undefined ? DEFAULT_MODEL : isSupportedModel(body.model) ? body.model : DEFAULT_MODEL;
+    const existingContent = body.existing_content ?? null;
+
+    let prior: Record<string, unknown> | null = isPlainObject(body.prior_result) ? body.prior_result : null;
+    const steps: Array<{ turn: number; agentId: string; input: Record<string, unknown>; result: unknown }> = [];
+
+    for (let turnIdx = 1; turnIdx <= MAX_TURNS; turnIdx += 1) {
+      const orchIn = {
+        user_request: userRequest,
+        credential_mode: credMode,
+        prior_result: prior,
+        target_domain: targetDomain,
+      };
+      const orchResult = await runAgent({
+        agentId: 'orchestrator',
+        model,
+        runtimeInput: orchIn,
+        maxRetries: 1,
+      });
+      steps.push({ turn: turnIdx, agentId: 'orchestrator', input: orchIn, result: orchResult });
+
+      if (!orchResult.valid || !orchResult.parsed) {
+        await writeAudit(userId, 'orchestrator', 'validation_failed', orchIn, 'error');
+        res.status(502).json({
+          decision: 'blocked',
+          summary: orchResult.error || 'Orchestrator output failed schema validation.',
+          steps,
+        });
+        return;
+      }
+
+      const orch = orchResult.parsed as OrchestratorOutput;
+      await writeAudit(userId, 'orchestrator', orch.decision, orchIn);
+
+      if (orch.decision === 'clarify' || orch.decision === 'complete') {
+        res.json({
+          decision: orch.decision,
+          summary: orch.summary,
+          clarifying_questions: orch.clarifying_questions ?? [],
+          prior_result: prior,
+          steps,
+        });
+        return;
+      }
+
+      if (orch.decision === 'dispatch_search_process') {
+        if (!orch.handoff) {
+          res.status(502).json({
+            decision: 'blocked',
+            summary: 'Orchestrator emitted dispatch_search_process without a handoff packet.',
+            steps,
+          });
+          return;
+        }
+        const searchIn = { handoff: orch.handoff };
+        const searchResult = await runAgent({
+          agentId: 'search_process',
+          model,
+          runtimeInput: searchIn,
+          toolMode: 'live',
+          maxRetries: 1,
+        });
+        steps.push({ turn: turnIdx, agentId: 'search_process', input: searchIn, result: searchResult });
+
+        if (!searchResult.valid || !searchResult.parsed) {
+          await writeAudit(userId, 'search_process', 'validation_failed', searchIn, 'error');
+          res.status(502).json({
+            decision: 'blocked',
+            summary: searchResult.error || 'Search / Process output failed schema validation.',
+            steps,
+          });
+          return;
+        }
+
+        const report = searchResult.parsed as SearchProcessOutput;
+        await writeAudit(userId, 'search_process', report.status, searchIn);
+        prior = report as unknown as Record<string, unknown>;
+
+        if (report.status === 'blocked') {
+          res.json({
+            decision: 'blocked',
+            summary: report.summary,
+            search_report: report,
+            steps,
+          });
+          return;
+        }
+        continue;
+      }
+
+      if (orch.decision === 'dispatch_content_rectify') {
+        // CODE-LEVEL APPROVAL GATE: never dispatch content_rectify without findings
+        const findings = prior && Array.isArray(prior.findings) ? prior.findings : [];
+        if (!prior || findings.length === 0) {
+          await writeAudit(userId, 'content_rectify', 'blocked_no_findings', { prior }, 'blocked');
+          res.json({
+            decision: 'blocked',
+            summary: 'No findings to rectify from.',
+            steps,
+          });
+          return;
+        }
+
+        const rectIn = {
+          handoff: orch.handoff,
+          search_report: prior,
+          ...(existingContent !== null && existingContent !== '' ? { existing_content: existingContent } : {}),
+        };
+        const rectResult = await runAgent({
+          agentId: 'content_rectify',
+          model,
+          runtimeInput: rectIn,
+          maxRetries: 1,
+        });
+        steps.push({ turn: turnIdx, agentId: 'content_rectify', input: rectIn, result: rectResult });
+
+        if (!rectResult.valid || !rectResult.parsed) {
+          await writeAudit(userId, 'content_rectify', 'validation_failed', rectIn, 'error');
+          res.status(502).json({
+            decision: 'blocked',
+            summary: rectResult.error || 'Content-Rectify output failed schema validation.',
+            steps,
+          });
+          return;
+        }
+
+        const plan = rectResult.parsed as ContentRectifyOutput;
+        await writeAudit(userId, 'content_rectify', plan.status, rectIn);
+
+        const planId = crypto.randomUUID();
+        const stored: Array<RectificationAction & { action_id: string }> = [];
+
+        for (const a of plan.actions) {
+          if (a.action === 'no_op') continue;
+          // Force requires_approval regardless of what the model emitted
+          const enforced: RectificationAction = { ...a, requires_approval: true };
+          const actionId = crypto.randomUUID();
+          await enqueueWrite(() => {
+            insertPendingActionStmt.run(
+              actionId,
+              new Date().toISOString(),
+              userId,
+              planId,
+              enforced.action,
+              enforced.target_url ?? null,
+              enforced.content ?? null,
+              JSON.stringify(enforced.citations ?? []),
+              'pending_approval'
+            );
+          });
+          stored.push({ action_id: actionId, ...enforced });
+        }
+
+        res.json({
+          decision: 'pending_approval',
+          plan_id: planId,
+          summary: plan.summary,
+          actions: stored,
+          search_report: prior,
+          steps,
+        });
+        return;
+      }
+    }
+
+    res.json({ decision: 'blocked', summary: 'max turns exceeded', steps });
+  });
+
+  // Approval endpoint matching FastAPI /api/approve contract
+  app.post('/api/approve', async (req, res) => {
+    const body = req.body;
+    if (!isPlainObject(body)) {
+      res.status(400).json({ error: 'Request body must be a JSON object.' });
+      return;
+    }
+
+    const userId = typeof body.user_id === 'string' && body.user_id.trim() ? body.user_id.trim() : '';
+    const actionId = typeof body.action_id === 'string' && body.action_id.trim() ? body.action_id.trim() : '';
+    const approve = body.approve === true;
+
+    if (!userId || !actionId || typeof body.approve !== 'boolean') {
+      res.status(400).json({ error: 'user_id, action_id, and boolean approve are required.' });
+      return;
+    }
+
+    const nextStatus = approve ? 'approved' : 'rejected';
+    await enqueueWrite(() => {
+      updatePendingActionStmt.run(nextStatus, actionId, userId);
+    });
+    await writeAudit(userId, 'approval', approve ? 'approve' : 'reject', { action_id: actionId });
+    res.json({ ok: true, status: nextStatus });
+  });
+
+  app.get('/api/pending-actions', (req, res) => {
+    const userId = typeof req.query.user_id === 'string' && req.query.user_id.trim() ? req.query.user_id.trim() : null;
+    const rows = userId
+      ? db.prepare('SELECT * FROM pending_actions WHERE user_id = ? ORDER BY ts DESC LIMIT 100').all(userId)
+      : db.prepare('SELECT * FROM pending_actions ORDER BY ts DESC LIMIT 100').all();
+    res.json({ actions: rows });
+  });
+
+  app.get('/api/audit', (req, res) => {
+    const userId = typeof req.query.user_id === 'string' && req.query.user_id.trim() ? req.query.user_id.trim() : null;
+    const rows = userId
+      ? db.prepare('SELECT * FROM audit WHERE user_id = ? ORDER BY ts DESC LIMIT 200').all(userId)
+      : db.prepare('SELECT * FROM audit ORDER BY ts DESC LIMIT 200').all();
+    res.json({ audit: rows });
+  });
+
+  // Reject unknown API routes with JSON 404
+  app.use('/api', (_req, res) => {
+    res.status(404).json({ error: 'API route not found.' });
+  });
+
+  // -------------------------------------------------------------------------
+  // Static / Vite middleware
+  // -------------------------------------------------------------------------
+
+  const isProd = process.env.NODE_ENV === 'production';
+  if (!isProd) {
+    const { createServer: createViteServer } = await import('vite');
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distDir = path.resolve(__dirname, 'dist');
+    app.use(express.static(distDir));
+    app.get('*', (_req, res) => {
+      const indexHtml = path.join(distDir, 'index.html');
+      if (fs.existsSync(indexHtml)) {
+        res.sendFile(indexHtml);
+      } else {
+        res.status(404).send('Build output not found. Run npm run build.');
+      }
+    });
+  }
+
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(`Rectify Studio server listening on http://0.0.0.0:${PORT}`);
+  });
+}
+
+startServer().catch((err) => {
+  console.error('Failed to start server:', err);
+  process.exit(1);
+});
