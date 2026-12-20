@@ -175,6 +175,105 @@ Rules:
     }
   });
 
+  app.post('/api/visibility/evaluate', async (req, res) => {
+    const body = req.body;
+    if (!isPlainObject(body)) {
+      res.status(400).json({ error: 'Request body must be a JSON object.' });
+      return;
+    }
+
+    const input = isPlainObject(body.input) ? body.input : {};
+    const findings = Array.isArray(body.findings) ? body.findings : [];
+    const budget = typeof input.budget === 'string' ? input.budget : 'Nothing';
+
+    try {
+      const apiKey = process.env.GEMINI_API_KEY?.trim();
+      if (!apiKey) {
+        throw new Error('GEMINI_API_KEY not configured');
+      }
+
+      const ai = new GoogleGenAI({ apiKey });
+      const prompt = `You are an expert AI search visibility auditor for small businesses.
+User business input: ${JSON.stringify(input)}
+Search agent findings: ${JSON.stringify(findings)}
+
+Evaluate the business across these 5 specific areas:
+1. AI assistant & search engine mentions
+2. Information accuracy & recency
+3. Answering common customer questions
+4. Listings, contact details & structured data
+5. Trust-building content (reviews, case studies, About)
+
+Rules:
+1. For each area, assign a status: "green", "yellow", "red", or "not_enough_info".
+2. If evidence is thin or missing, status must be "not_enough_info".
+3. Never assign "green" without at least one cited source URL from the findings.
+4. Give a one-sentence reason that quotes or points to a specific finding/source.
+5. Provide 1 to 3 budget-aware, free-first next steps per area (tiered as "Free", "Low cost", or "Paid" with estimated time like "15 minutes"). Only suggest paid steps if budget allows ("Under $50", "$50 to $500", "More than $500").
+6. Return ONLY strict JSON in this exact structure:
+{
+  "areas": [
+    {
+      "id": 1,
+      "title": "AI assistant & search engine mentions",
+      "status": "green" | "yellow" | "red" | "not_enough_info",
+      "reason": "...",
+      "nextSteps": [ { "text": "...", "tier": "Free" | "Low cost" | "Paid", "time": "..." } ],
+      "sources": [ { "url": "...", "claim": "..." } ]
+    }
+  ]
+}`;
+
+      const response = await ai.models.generateContent({
+        model: DEFAULT_MODEL,
+        contents: prompt,
+        config: {
+          responseMimeType: 'application/json',
+        },
+      });
+
+      const rawText = response.text || '{}';
+      let parsed: any = {};
+      try {
+        parsed = JSON.parse(rawText);
+      } catch {
+        parsed = { areas: [] };
+      }
+
+      // Server-side validation and sanitization of parsed areas
+      const validAreas = Array.isArray(parsed.areas) ? parsed.areas.slice(0, 5) : [];
+      const sanitizedAreas = validAreas.map((a: any, index: number) => {
+        const id = typeof a.id === 'number' ? a.id : index + 1;
+        const title = typeof a.title === 'string' ? a.title : `Area ${id}`;
+        let status = ['green', 'yellow', 'red', 'not_enough_info'].includes(a.status) ? a.status : 'not_enough_info';
+        const sources = Array.isArray(a.sources) ? a.sources.map((s: any) => ({ url: String(s.url || ''), claim: String(s.claim || '') })) : [];
+
+        // Enforce rule: never green without cited sources
+        if (status === 'green' && sources.length === 0) {
+          status = 'yellow';
+        }
+
+        const reason = typeof a.reason === 'string' && a.reason.trim()
+          ? a.reason.trim()
+          : 'Estimated based on available search findings.';
+
+        const nextSteps = Array.isArray(a.nextSteps)
+          ? a.nextSteps.slice(0, 3).map((ns: any) => ({
+              text: String(ns.text || 'Review content update'),
+              tier: ['Free', 'Low cost', 'Paid'].includes(ns.tier) ? ns.tier : 'Free',
+              time: String(ns.time || '15 minutes'),
+            }))
+          : [{ text: 'Publish structured FAQ page', tier: 'Free', time: '30 minutes' }];
+
+        return { id, title, status, reason, nextSteps, sources };
+      });
+
+      res.json({ areas: sanitizedAreas });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Evaluation failed' });
+    }
+  });
+
   app.post('/api/agents/run', async (req, res) => {
     const body = req.body;
     if (!isPlainObject(body)) {

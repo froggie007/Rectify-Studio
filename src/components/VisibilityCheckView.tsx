@@ -33,7 +33,6 @@ export interface VisibilityAreaResult {
   title: string;
   status: 'green' | 'yellow' | 'red' | 'not_enough_info';
   reason: string;
-  missingInfoNote?: string;
   nextSteps: Array<{
     text: string;
     tier: 'Free' | 'Low cost' | 'Paid';
@@ -108,7 +107,7 @@ export function VisibilityCheckView({
 
     setStep(3); // Working on it
     setBusy(true);
-    setBusyLabel('Analyzing search findings and evaluating visibility...');
+    setBusyLabel('Searching AI search engines & evaluating visibility...');
     setError(null);
 
     const query = `Analyze online visibility and AI search recommendations for ${whatSells}. Target website: ${website || 'none'}. Customers: ${customers}.`;
@@ -143,122 +142,28 @@ export function VisibilityCheckView({
       const searchReport = spResult.valid ? spResult.parsed : null;
       const findings = searchReport?.findings ?? [];
 
-      // Helper to check if a finding mentions keywords
-      const hasKeyword = (kw: string) => findings.some((f) => f.claim.toLowerCase().includes(kw) || f.quote.toLowerCase().includes(kw));
+      setBusyLabel('Asking Gemini to evaluate the 5 visibility areas...');
 
-      // Build budget-filtered free-first next steps
-      const getNextStepsForStatus = (st: 'green' | 'yellow' | 'red' | 'not_enough_info', areaType: number) => {
-        const steps: Array<{ text: string; tier: 'Free' | 'Low cost' | 'Paid'; time: string }> = [];
-        if (st === 'green') {
-          steps.push({ text: 'Maintain current content updates and monitor monthly brand citations.', tier: 'Free', time: '15 minutes' });
-        } else if (st === 'yellow' || st === 'red') {
-          if (areaType === 1) {
-            steps.push({ text: 'Publish structured FAQ and comparison pages so LLMs can cite your product features directly.', tier: 'Free', time: '30 minutes' });
-            if (budget !== 'Nothing' && budget !== 'Under $50') {
-              steps.push({ text: 'Sponsor targeted newsletter mentions or community directories.', tier: 'Paid', time: '1 hour' });
-            }
-          } else if (areaType === 2) {
-            steps.push({ text: 'Audit pricing and feature pages to match actual terms precisely.', tier: 'Free', time: '15 minutes' });
-            steps.push({ text: 'Add Schema.org JSON-LD markup to help crawlers verify factual recency.', tier: 'Free', time: '40 minutes' });
-          } else if (areaType === 3) {
-            steps.push({ text: 'Create dedicated help articles addressing common customer questions.', tier: 'Free', time: '45 minutes' });
-          } else if (areaType === 4) {
-            steps.push({ text: 'Include clear contact details and Organization schema in site footers.', tier: 'Free', time: '15 minutes' });
-          } else {
-            steps.push({ text: 'Add an "About Us" page with founder background and customer testimonials.', tier: 'Free', time: '30 minutes' });
-            if (budget === 'More than $500') {
-              steps.push({ text: 'Invest in verified customer case study production.', tier: 'Paid', time: '3 hours' });
-            }
-          }
-        } else {
-          // not_enough_info
-          steps.push({ text: 'Provide a valid public website URL and detailed product description to enable full verification.', tier: 'Free', time: '5 minutes' });
-        }
-        return steps;
-      };
+      // Send findings and user input to server endpoint /api/visibility/evaluate for true LLM rating
+      const evalRes = await fetch('/api/visibility/evaluate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          input: { whatSells, customers, website, topQuestions, channels, budget },
+          findings,
+        }),
+      });
 
-      // 1. AI assistant & search engine mentions
-      const area1Status = findings.length >= 2 ? 'green' : findings.length === 1 ? 'yellow' : website ? 'red' : 'not_enough_info';
-      const area1Reason = findings.length >= 2
-        ? `Found ${findings.length} direct web citations indicating active presence in search indexes.`
-        : findings.length === 1
-          ? `Found 1 web citation ("${findings[0].claim.slice(0, 60)}..."), suggesting limited AI search coverage.`
-          : website
-            ? 'No significant third-party search citations were found matching this exact offering.'
-            : 'Not enough information provided (no website domain given) to verify AI assistant mentions.';
+      if (!evalRes.ok) {
+        throw new Error('Failed to evaluate visibility findings');
+      }
 
-      // 2. Information accuracy & recency
-      const area2Status = findings.length > 0 ? (hasKeyword('price') || hasKeyword('pricing') || hasKeyword('start') ? 'yellow' : 'green') : 'not_enough_info';
-      const area2Reason = findings.length > 0
-        ? `Evaluated ${findings.length} sources for factual recency. Pricing or feature claims require periodic alignment.`
-        : 'Not enough information to verify information accuracy across external sources.';
-
-      // 3. Answering common customer questions
-      const area3Status = topQuestions ? (findings.length > 0 ? 'yellow' : 'red') : 'not_enough_info';
-      const area3Reason = topQuestions
-        ? `Customer questions were provided, but external search results show sparse direct Q&A matching.`
-        : 'Not enough information: no common customer questions were entered in step 4 of the audit wizard.';
-
-      // 4. Listings, contact details & structured data
-      const area4Status = website ? (findings.length > 0 ? 'yellow' : 'red') : 'not_enough_info';
-      const area4Reason = website
-        ? `Website domain ${website} was provided, but structured schema verification requires live inspection.`
-        : 'Not enough information: website address was left blank.';
-
-      // 5. Trust-building content (reviews, case studies, About)
-      const area5Status = hasKeyword('review') || hasKeyword('case') || hasKeyword('about') ? 'yellow' : findings.length > 0 ? 'red' : 'not_enough_info';
-      const area5Reason = hasKeyword('review') || hasKeyword('case')
-        ? 'Some trust signals were detected, but third-party reviews or case studies remain limited.'
-        : findings.length > 0
-          ? 'Few or no trust-building signals (testimonials, case studies, About page) were indexed.'
-          : 'Not enough information in search findings to assess trust-building content.';
-
-      const areas: VisibilityAreaResult[] = [
-        {
-          id: 1,
-          title: 'AI assistant & search engine mentions',
-          status: area1Status,
-          reason: area1Reason,
-          nextSteps: getNextStepsForStatus(area1Status, 1),
-          sources: findings.slice(0, 2).map((f) => ({ url: f.source_url, claim: f.claim })),
-        },
-        {
-          id: 2,
-          title: 'Information accuracy & recency',
-          status: area2Status,
-          reason: area2Reason,
-          nextSteps: getNextStepsForStatus(area2Status, 2),
-          sources: findings.slice(0, 1).map((f) => ({ url: f.source_url, claim: f.claim })),
-        },
-        {
-          id: 3,
-          title: 'Answering common customer questions',
-          status: area3Status,
-          reason: area3Reason,
-          nextSteps: getNextStepsForStatus(area3Status, 3),
-          sources: findings.slice(0, 1).map((f) => ({ url: f.source_url, claim: f.claim })),
-        },
-        {
-          id: 4,
-          title: 'Listings, contact details & structured data',
-          status: area4Status,
-          reason: area4Reason,
-          nextSteps: getNextStepsForStatus(area4Status, 4),
-          sources: findings.slice(0, 1).map((f) => ({ url: f.source_url, claim: f.claim })),
-        },
-        {
-          id: 5,
-          title: 'Trust-building content (reviews, case studies, About)',
-          status: area5Status,
-          reason: area5Reason,
-          nextSteps: getNextStepsForStatus(area5Status, 5),
-          sources: findings.slice(0, 2).map((f) => ({ url: f.source_url, claim: f.claim })),
-        },
-      ];
+      const evalData = await evalRes.json();
+      const areas: VisibilityAreaResult[] = Array.isArray(evalData.areas) ? evalData.areas : [];
 
       const greenCount = areas.filter((a) => a.status === 'green').length;
       const yellowCount = areas.filter((a) => a.status === 'yellow').length;
-      const overallScore = Math.round(((greenCount * 100 + yellowCount * 60) / 5));
+      const overallScore = Math.round(((greenCount * 100 + yellowCount * 60) / (areas.length || 5)));
 
       const newRecord: VisibilityCheckRecord = {
         id: makeId('vis'),
@@ -266,7 +171,7 @@ export function VisibilityCheckView({
         input: { whatSells, customers, website, topQuestions, channels, budget },
         overallScore,
         areas,
-        summary: searchReport?.summary || 'Completed dynamic AI visibility audit based on search findings.',
+        summary: searchReport?.summary || 'Completed LLM-evaluated AI visibility audit.',
       };
 
       setHistory((prev) => [newRecord, ...prev]);
@@ -492,7 +397,7 @@ export function VisibilityCheckView({
               {busyLabel || 'Checking your AI search footprint...'}
             </h2>
             <p className="text-stone-600 dark:text-stone-400 text-sm max-w-md mx-auto">
-              Analyzing real search findings, checking source citations, and tailoring recommendations to your {budget} monthly budget.
+              Analyzing real search findings, evaluating citations with Gemini, and tailoring recommendations to your {budget} monthly budget.
             </p>
           </div>
         </div>
@@ -538,7 +443,7 @@ export function VisibilityCheckView({
             </div>
 
             <p className="text-xs text-stone-500 dark:text-stone-400 italic">
-              Note: All ratings are estimated heuristics derived directly from live Search agent findings and source citations.
+              Note: This result is an estimate based on public search results, not a full inspection of the website.
             </p>
           </div>
 
@@ -589,7 +494,7 @@ export function VisibilityCheckView({
 
                   {area.status === 'not_enough_info' && (
                     <div className="p-3 rounded-xl bg-stone-50 dark:bg-stone-800/60 text-xs text-stone-500 italic">
-                      Tip: Provide a valid website address and customer questions in Step 2 to check this area.
+                      Not enough information: provide more details or a valid website URL to evaluate this area.
                     </div>
                   )}
 
@@ -627,7 +532,7 @@ export function VisibilityCheckView({
                   {/* Sources if any */}
                   {area.sources.length > 0 && (
                     <div className="space-y-1.5 pt-1 text-xs">
-                      <span className="font-semibold text-stone-500">Sources cited by Search Agent:</span>
+                      <span className="font-semibold text-stone-500">Sources cited by Gemini:</span>
                       <ul className="space-y-1">
                         {area.sources.map((s, si) => (
                           <li key={si} className="flex items-center gap-1.5 font-mono text-[11px] text-teal-700 dark:text-teal-400">

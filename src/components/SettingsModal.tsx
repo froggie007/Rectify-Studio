@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { Volume2, X, Sun, Moon, Type, ShieldAlert } from 'lucide-react';
+import { Volume2, X, Sun, Moon, Type, ShieldAlert, Zap } from 'lucide-react';
 
 export function SettingsModal({
   isOpen,
@@ -19,6 +19,16 @@ export function SettingsModal({
   onReplayTour: () => void;
 }) {
   const [speaking, setSpeaking] = useState(false);
+  const [runsLeft, setRunsLeft] = useState<number | null>(null);
+
+  useEffect(() => {
+    if (isOpen) {
+      // Check remaining runs from localStorage or cache
+      const stored = localStorage.getItem('rectify_runs_today');
+      const count = stored ? parseInt(stored, 10) : 0;
+      setRunsLeft(Math.max(0, 10 - count));
+    }
+  }, [isOpen]);
 
   useEffect(() => {
     if (textSize === 'large') {
@@ -66,11 +76,22 @@ export function SettingsModal({
 
         <div className="space-y-1">
           <h2 className="font-display text-xl font-bold text-stone-900 dark:text-stone-100">
-            Accessibility &amp; Display Settings
+            Accessibility &amp; Settings
           </h2>
           <p className="text-stone-600 dark:text-stone-300 text-sm">
-            Customize how Rectify Studio looks and sounds for you.
+            Customize display settings and check your daily free run allowance.
           </p>
+        </div>
+
+        {/* Runs left today badge */}
+        <div className="p-4 rounded-xl bg-teal-50 dark:bg-teal-950/60 border border-teal-200 dark:border-teal-800 flex items-center justify-between text-xs">
+          <div className="flex items-center gap-2 text-teal-900 dark:text-teal-200 font-semibold">
+            <Zap className="w-4 h-4 text-teal-700 dark:text-teal-400" />
+            <span>Runs left today (Free tier):</span>
+          </div>
+          <span className="font-mono font-bold text-sm text-teal-800 dark:text-teal-300">
+            {runsLeft !== null ? `${runsLeft} / 10` : '10 / 10'}
+          </span>
         </div>
 
         <div className="space-y-4 pt-2">
