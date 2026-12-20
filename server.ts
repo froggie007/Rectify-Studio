@@ -25,6 +25,7 @@ import { verifyPublishGate } from './shared/validator.ts';
 import { BUILT_IN_EVALS, evaluateCase } from './shared/evals.ts';
 import type { EvalCase, EvalRunResult } from './shared/evals.ts';
 import { runAgent } from './server/gemini.ts';
+import { GoogleGenAI } from '@google/genai';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -98,42 +99,76 @@ async function startServer(): Promise<void> {
       res.status(400).json({ error: 'Request body must be a JSON object.' });
       return;
     }
-    const message = typeof body.message === 'string' ? body.message : '';
+    const message = typeof body.message === 'string' ? body.message.slice(0, 500) : '';
     const currentView = typeof body.currentView === 'string' ? body.currentView : 'home';
-    const history = Array.isArray(body.history) ? body.history : [];
+    const history = Array.isArray(body.history) ? body.history.slice(-6) : [];
 
     try {
+      const apiKey = process.env.GEMINI_API_KEY?.trim();
+      if (!apiKey) {
+        throw new Error('GEMINI_API_KEY not configured');
+      }
+
+      const ai = new GoogleGenAI({ apiKey });
       const prompt = `You are Rectify Guide, a friendly, non-technical AI assistant helping small business founders and startup owners optimize their AI search visibility.
 Current screen: ${currentView}
 Recent conversation: ${JSON.stringify(history)}
-User message: "${message}"
+User message (plain text): "${message}"
 
 Rules:
 1. Explain things in short, simple sentences with zero jargon.
-2. If the user wants to go somewhere (e.g. reviews, AI visibility check, content pipeline, approvals), suggest the screen and include JSON actionType "navigate" with actionPayload { view: "home" | "pipeline" | "visibility" | "approvals" | "agents" | "evals" | "specs" }.
-3. If the user wants help filling in startup details, provide a JSON actionType "fill_form" with actionPayload containing sample or requested startup fields.
-4. Keep replies concise and warm.
-5. Return JSON format: { "reply": "...", "suggestions": ["..."], "actionType": "navigate" | "fill_form" | null, "actionPayload": { ... } | null }`;
+2. If the user wants to go somewhere (e.g. reviews, AI visibility check, content pipeline, approvals, help), set actionType to "navigate" and actionPayload to { "view": "home" | "pipeline" | "visibility" | "approvals" | "agents" | "evals" | "specs" | "help" }.
+3. If the user wants help filling in startup details (company name, domain, offering, audience, goal), set actionType to "fill_form" and actionPayload to { "companyName": "...", "targetDomain": "...", "whatYouOffer": "...", "whoIsItFor": "...", "goalDetail": "..." }.
+4. Otherwise, set actionType to null and actionPayload to null.
+5. Never trigger Start, Send to review, Approve, or Publish.
+6. Return ONLY a JSON object: { "reply": "...", "suggestions": ["...", "..."], "actionType": "navigate" | "fill_form" | null, "actionPayload": { ... } | null }`;
 
-      const guideResult = await runAgent({
-        agentId: 'orchestrator',
+      const response = await ai.models.generateContent({
         model: DEFAULT_MODEL,
-        runtimeInput: { prompt },
-        maxRetries: 1,
+        contents: prompt,
+        config: {
+          responseMimeType: 'application/json',
+        },
       });
+
+      const rawText = response.text || '{}';
+      let parsed: any = {};
+      try {
+        parsed = JSON.parse(rawText);
+      } catch {
+        parsed = { reply: rawText, suggestions: ['Check AI visibility', 'Create content', 'Review approvals'] };
+      }
+
+      // Validate actionType and actionPayload server-side
+      let validActionType: 'navigate' | 'fill_form' | null = null;
+      let validActionPayload: any = null;
+
+      const allowedViews = new Set(['home', 'pipeline', 'visibility', 'approvals', 'agents', 'evals', 'specs', 'help']);
+      const allowedFormFields = new Set(['companyName', 'targetDomain', 'whatYouOffer', 'whoIsItFor', 'goalDetail']);
+
+      if (parsed.actionType === 'navigate' && parsed.actionPayload && allowedViews.has(parsed.actionPayload.view)) {
+        validActionType = 'navigate';
+        validActionPayload = { view: parsed.actionPayload.view };
+      } else if (parsed.actionType === 'fill_form' && parsed.actionPayload && typeof parsed.actionPayload === 'object') {
+        validActionType = 'fill_form';
+        validActionPayload = {};
+        for (const [k, v] of Object.entries(parsed.actionPayload)) {
+          if (allowedFormFields.has(k) && typeof v === 'string') {
+            validActionPayload[k] = v.slice(0, 300);
+          }
+        }
+      }
 
       res.json({
-        reply: guideResult.parsed && typeof (guideResult.parsed as any).summary === 'string'
-          ? (guideResult.parsed as any).summary
-          : `I am here to help you on the ${currentView} screen. You can run an AI Visibility Check or create content for AI search tools!`,
-        suggestions: ['Check AI visibility', 'Create content', 'Review approvals', 'What does this mean?'],
-        actionType: null,
-        actionPayload: null,
+        reply: typeof parsed.reply === 'string' ? parsed.reply : 'I am here to help you get recommended by AI search tools.',
+        suggestions: Array.isArray(parsed.suggestions) ? parsed.suggestions.slice(0, 4).map(String) : ['Check AI visibility', 'Create content', 'Review approvals'],
+        actionType: validActionType,
+        actionPayload: validActionPayload,
       });
-    } catch (err) {
+    } catch {
       res.json({
         reply: "I couldn't reach the helper just now. Try again",
-        suggestions: ['Check AI visibility', 'Create content'],
+        suggestions: ['Check AI visibility', 'Create content', 'Review approvals'],
         actionType: null,
         actionPayload: null,
       });

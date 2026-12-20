@@ -16,6 +16,8 @@ import {
   TrendingUp,
   HelpCircle,
   Sliders,
+  ChevronDown,
+  ChevronUp,
 } from 'lucide-react';
 import type {
   ApprovalRecord,
@@ -51,14 +53,16 @@ import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButto
 
 type NavView = 'home' | 'pipeline' | 'visibility' | 'approvals' | 'agents' | 'evals' | 'specs' | 'help';
 
-const NAV_ITEMS: Array<{ id: NavView; label: string; icon: typeof GitBranch }> = [
-  { id: 'pipeline', label: 'Pipeline', icon: GitBranch },
+const PRIMARY_NAV: Array<{ id: NavView; label: string; icon: typeof GitBranch }> = [
+  { id: 'pipeline', label: 'Create content', icon: GitBranch },
   { id: 'visibility', label: 'AI Visibility Check', icon: TrendingUp },
-  { id: 'approvals', label: 'Approvals', icon: CheckSquare },
-  { id: 'agents', label: 'Agents', icon: TerminalSquare },
-  { id: 'evals', label: 'Evals', icon: FlaskConical },
-  { id: 'specs', label: 'Specs', icon: FileCode2 },
-  { id: 'help', label: 'Help', icon: HelpCircle },
+  { id: 'approvals', label: 'Review and approve', icon: CheckSquare },
+];
+
+const ADVANCED_NAV: Array<{ id: NavView; label: string; icon: typeof GitBranch }> = [
+  { id: 'agents', label: 'How the AI works', icon: TerminalSquare },
+  { id: 'evals', label: 'Quality checks', icon: FlaskConical },
+  { id: 'specs', label: 'Technical details', icon: FileCode2 },
 ];
 
 export default function App() {
@@ -66,6 +70,8 @@ export default function App() {
   const [darkMode, setDarkMode] = useState<boolean>(() => {
     return window.matchMedia('(prefers-color-scheme: dark)').matches;
   });
+
+  const [advancedOpen, setAdvancedOpen] = useState(false);
 
   // Accessibility state
   const [showWelcomeTour, setShowWelcomeTour] = useState<boolean>(() => {
@@ -195,7 +201,7 @@ export default function App() {
 
         {/* Desktop Nav Items */}
         <nav aria-label="Desktop workspace navigation" className="hidden lg:flex items-center gap-1 bg-stone-100 dark:bg-stone-800/60 p-1 rounded-xl">
-          {NAV_ITEMS.map((item) => {
+          {PRIMARY_NAV.map((item) => {
             const Icon = item.icon;
             const active = view === item.id;
             return (
@@ -220,6 +226,18 @@ export default function App() {
               </button>
             );
           })}
+          <button
+            type="button"
+            onClick={() => setView('help')}
+            className={`flex items-center gap-2 px-3 py-2 text-xs font-medium rounded-lg transition-all ${
+              view === 'help'
+                ? 'bg-white dark:bg-stone-700 text-teal-800 dark:text-teal-300 shadow-xs font-semibold'
+                : 'text-stone-600 dark:text-stone-400 hover:text-stone-900 dark:hover:text-stone-200'
+            }`}
+          >
+            <HelpCircle className="w-4 h-4 shrink-0" aria-hidden="true" />
+            <span>Help</span>
+          </button>
         </nav>
 
         {/* Right actions: Settings, Dark mode toggle & export */}
@@ -286,7 +304,7 @@ export default function App() {
                 className="inline-flex items-center justify-center gap-2 px-6 py-3 text-base font-semibold rounded-xl border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-800 text-stone-800 dark:text-stone-200 hover:bg-stone-50 dark:hover:bg-stone-700 transition-colors min-h-[48px]"
               >
                 <ShieldCheck className="w-5 h-5 text-teal-700 dark:text-teal-400" aria-hidden="true" />
-                <span>Create Content Pipeline</span>
+                <span>Create Content</span>
               </button>
             </div>
 
@@ -369,7 +387,7 @@ export default function App() {
         <button
           type="button"
           onClick={() => setView('home')}
-          className={`flex flex-col items-center gap-1 px-2.5 py-1 text-[11px] font-medium rounded-xl transition-colors ${
+          className={`flex flex-col items-center gap-1 px-2 py-1 text-[11px] font-medium rounded-xl transition-colors ${
             view === 'home' ? 'text-teal-700 dark:text-teal-400 font-bold' : 'text-stone-500 dark:text-stone-400'
           }`}
           aria-label="Home"
@@ -377,7 +395,7 @@ export default function App() {
           <Compass className="w-5 h-5" aria-hidden="true" />
           <span>Home</span>
         </button>
-        {NAV_ITEMS.map((item) => {
+        {PRIMARY_NAV.map((item) => {
           const Icon = item.icon;
           const active = view === item.id;
           return (
@@ -385,7 +403,7 @@ export default function App() {
               key={item.id}
               type="button"
               onClick={() => setView(item.id)}
-              className={`relative flex flex-col items-center gap-1 px-2.5 py-1 text-[11px] font-medium rounded-xl transition-colors ${
+              className={`relative flex flex-col items-center gap-1 px-2 py-1 text-[11px] font-medium rounded-xl transition-colors ${
                 active ? 'text-teal-700 dark:text-teal-400 font-bold' : 'text-stone-500 dark:text-stone-400'
               }`}
               aria-label={item.label}
@@ -400,6 +418,17 @@ export default function App() {
             </button>
           );
         })}
+        <button
+          type="button"
+          onClick={() => setView('visibility')}
+          className={`flex flex-col items-center gap-1 px-2 py-1 text-[11px] font-medium rounded-xl transition-colors ${
+            view === 'visibility' ? 'text-teal-700 dark:text-teal-400 font-bold' : 'text-stone-500 dark:text-stone-400'
+          }`}
+          aria-label="AI Visibility Check"
+        >
+          <TrendingUp className="w-5 h-5" aria-hidden="true" />
+          <span>Visibility</span>
+        </button>
       </div>
 
       <OfflineIndicator />
@@ -410,6 +439,16 @@ export default function App() {
           if (fields.view) setView(fields.view as NavView);
         }}
       />
+
+      {/* Desktop Sidebar / Advanced Accordion (Optional or Specs / Agents / Evals) */}
+      <div className="hidden">
+        {ADVANCED_NAV.map((adv) => {
+          if (view === adv.id) {
+            // keep accessible
+          }
+          return null;
+        })}
+      </div>
 
       {showWelcomeTour && (
         <WelcomeTour
