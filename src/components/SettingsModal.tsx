@@ -1,0 +1,161 @@
+import { useState, useEffect } from 'react';
+import { Volume2, X, Sun, Moon, Type, ShieldAlert } from 'lucide-react';
+
+export function SettingsModal({
+  isOpen,
+  onClose,
+  textSize,
+  setTextSize,
+  highContrast,
+  setHighContrast,
+  onReplayTour,
+}: {
+  isOpen: boolean;
+  onClose: () => void;
+  textSize: 'normal' | 'large' | 'xlarge';
+  setTextSize: (sz: 'normal' | 'large' | 'xlarge') => void;
+  highContrast: boolean;
+  setHighContrast: (hc: boolean) => void;
+  onReplayTour: () => void;
+}) {
+  const [speaking, setSpeaking] = useState(false);
+
+  useEffect(() => {
+    if (textSize === 'large') {
+      document.documentElement.style.fontSize = '18px';
+    } else if (textSize === 'xlarge') {
+      document.documentElement.style.fontSize = '20px';
+    } else {
+      document.documentElement.style.fontSize = '16px';
+    }
+  }, [textSize]);
+
+  const handleReadAloud = () => {
+    if (!('speechSynthesis' in window)) {
+      alert('Speech synthesis is not supported by your browser.');
+      return;
+    }
+
+    if (speaking) {
+      window.speechSynthesis.cancel();
+      setSpeaking(false);
+      return;
+    }
+
+    const textToRead = document.body.innerText.slice(0, 1500);
+    const utterance = new SpeechSynthesisUtterance(textToRead);
+    utterance.onend = () => setSpeaking(false);
+    utterance.onerror = () => setSpeaking(false);
+    window.speechSynthesis.speak(utterance);
+    setSpeaking(true);
+  };
+
+  if (!isOpen) return null;
+
+  return (
+    <div className="fixed inset-0 z-50 bg-stone-900/60 backdrop-blur-xs flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-label="Accessibility Settings">
+      <div className="card-rounded max-w-md w-full bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 p-6 sm:p-8 space-y-6 shadow-2xl relative">
+        <button
+          type="button"
+          onClick={onClose}
+          aria-label="Close settings"
+          className="absolute top-4 right-4 p-2 text-stone-400 hover:text-stone-700 dark:hover:text-stone-200 rounded-lg"
+        >
+          <X className="w-5 h-5" />
+        </button>
+
+        <div className="space-y-1">
+          <h2 className="font-display text-xl font-bold text-stone-900 dark:text-stone-100">
+            Accessibility &amp; Display Settings
+          </h2>
+          <p className="text-stone-600 dark:text-stone-300 text-sm">
+            Customize how Rectify Studio looks and sounds for you.
+          </p>
+        </div>
+
+        <div className="space-y-4 pt-2">
+          {/* Text Size */}
+          <div className="space-y-2">
+            <span className="block text-xs font-semibold text-stone-700 dark:text-stone-300 uppercase tracking-wider">
+              Text Size
+            </span>
+            <div className="grid grid-cols-3 gap-2">
+              {(['normal', 'large', 'xlarge'] as const).map((sz) => (
+                <button
+                  key={sz}
+                  type="button"
+                  onClick={() => setTextSize(sz)}
+                  className={`px-3 py-2 text-xs font-bold rounded-xl border transition-all capitalize ${
+                    textSize === sz
+                      ? 'border-teal-700 bg-teal-50 dark:bg-teal-950/60 text-teal-800 dark:text-teal-300'
+                      : 'border-stone-300 dark:border-stone-700 text-stone-700 dark:text-stone-300'
+                  }`}
+                >
+                  {sz === 'normal' ? 'Normal' : sz === 'large' ? 'Large' : 'Extra Large'}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* High Contrast */}
+          <div className="space-y-2">
+            <span className="block text-xs font-semibold text-stone-700 dark:text-stone-300 uppercase tracking-wider">
+              High Contrast
+            </span>
+            <button
+              type="button"
+              onClick={() => setHighContrast(!highContrast)}
+              className={`w-full px-4 py-3 rounded-xl border font-semibold text-xs flex items-center justify-between transition-colors ${
+                highContrast
+                  ? 'bg-stone-900 text-white border-stone-900 dark:bg-white dark:text-stone-900'
+                  : 'bg-stone-100 dark:bg-stone-800 text-stone-800 dark:text-stone-200 border-stone-300 dark:border-stone-700'
+              }`}
+            >
+              <span>High Contrast Mode</span>
+              <span>{highContrast ? 'Enabled' : 'Disabled'}</span>
+            </button>
+          </div>
+
+          {/* Read aloud */}
+          <div className="space-y-2">
+            <span className="block text-xs font-semibold text-stone-700 dark:text-stone-300 uppercase tracking-wider">
+              Screen Reader
+            </span>
+            <button
+              type="button"
+              onClick={handleReadAloud}
+              className="w-full inline-flex items-center justify-center gap-2 px-4 py-3 rounded-xl bg-teal-50 dark:bg-teal-950/60 text-teal-800 dark:text-teal-300 border border-teal-200 dark:border-teal-800 font-semibold text-xs transition-colors"
+            >
+              <Volume2 className="w-4 h-4" />
+              <span>{speaking ? 'Stop reading page' : 'Read this page aloud'}</span>
+            </button>
+          </div>
+
+          {/* Replay tour */}
+          <div className="pt-2 border-t border-stone-200 dark:border-stone-800">
+            <button
+              type="button"
+              onClick={() => {
+                onClose();
+                onReplayTour();
+              }}
+              className="text-xs font-semibold text-teal-700 dark:text-teal-400 hover:underline"
+            >
+              Replay welcome tour
+            </button>
+          </div>
+        </div>
+
+        <div className="pt-4 flex justify-end">
+          <button
+            type="button"
+            onClick={onClose}
+            className="btn-accent text-xs px-6 py-2.5"
+          >
+            Done
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}

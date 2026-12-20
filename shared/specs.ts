@@ -41,7 +41,7 @@ export const SUPPORTED_MODELS: ModelOption[] = [
   },
 ];
 
-export const DEFAULT_MODEL: ModelId = 'gemini-helium';
+export const DEFAULT_MODEL: ModelId = 'gemini-3.5-flash-lite';
 
 export function isSupportedModel(value: unknown): value is ModelId {
   return typeof value === 'string' && SUPPORTED_MODELS.some((m) => m.id === value);

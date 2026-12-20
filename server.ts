@@ -92,6 +92,54 @@ async function startServer(): Promise<void> {
     });
   });
 
+  app.post('/api/guide', async (req, res) => {
+    const body = req.body;
+    if (!isPlainObject(body)) {
+      res.status(400).json({ error: 'Request body must be a JSON object.' });
+      return;
+    }
+    const message = typeof body.message === 'string' ? body.message : '';
+    const currentView = typeof body.currentView === 'string' ? body.currentView : 'home';
+    const history = Array.isArray(body.history) ? body.history : [];
+
+    try {
+      const prompt = `You are Rectify Guide, a friendly, non-technical AI assistant helping small business founders and startup owners optimize their AI search visibility.
+Current screen: ${currentView}
+Recent conversation: ${JSON.stringify(history)}
+User message: "${message}"
+
+Rules:
+1. Explain things in short, simple sentences with zero jargon.
+2. If the user wants to go somewhere (e.g. reviews, AI visibility check, content pipeline, approvals), suggest the screen and include JSON actionType "navigate" with actionPayload { view: "home" | "pipeline" | "visibility" | "approvals" | "agents" | "evals" | "specs" }.
+3. If the user wants help filling in startup details, provide a JSON actionType "fill_form" with actionPayload containing sample or requested startup fields.
+4. Keep replies concise and warm.
+5. Return JSON format: { "reply": "...", "suggestions": ["..."], "actionType": "navigate" | "fill_form" | null, "actionPayload": { ... } | null }`;
+
+      const guideResult = await runAgent({
+        agentId: 'orchestrator',
+        model: DEFAULT_MODEL,
+        runtimeInput: { prompt },
+        maxRetries: 1,
+      });
+
+      res.json({
+        reply: guideResult.parsed && typeof (guideResult.parsed as any).summary === 'string'
+          ? (guideResult.parsed as any).summary
+          : `I am here to help you on the ${currentView} screen. You can run an AI Visibility Check or create content for AI search tools!`,
+        suggestions: ['Check AI visibility', 'Create content', 'Review approvals', 'What does this mean?'],
+        actionType: null,
+        actionPayload: null,
+      });
+    } catch (err) {
+      res.json({
+        reply: "I couldn't reach the helper just now. Try again",
+        suggestions: ['Check AI visibility', 'Create content'],
+        actionType: null,
+        actionPayload: null,
+      });
+    }
+  });
+
   app.post('/api/agents/run', async (req, res) => {
     const body = req.body;
     if (!isPlainObject(body)) {

@@ -1,13 +1,21 @@
 import { useEffect, useState } from 'react';
 import {
+  BarChart3,
   CheckSquare,
+  Compass,
   Download,
   FileCode2,
   FlaskConical,
   GitBranch,
-  Menu,
+  Moon,
+  Sun,
   TerminalSquare,
-  X,
+  Sparkles,
+  ArrowRight,
+  ShieldCheck,
+  TrendingUp,
+  HelpCircle,
+  Sliders,
 } from 'lucide-react';
 import type {
   ApprovalRecord,
@@ -34,21 +42,38 @@ import { ApprovalsView } from './components/ApprovalsView.tsx';
 import { AgentsView } from './components/AgentsView.tsx';
 import { EvalsView } from './components/EvalsView.tsx';
 import { SpecsView, exportSpecsBundle } from './components/SpecsView.tsx';
+import { VisibilityCheckView } from './components/VisibilityCheckView.tsx';
+import { RectifyGuide } from './components/RectifyGuide.tsx';
+import { WelcomeTour } from './components/WelcomeTour.tsx';
+import { SettingsModal } from './components/SettingsModal.tsx';
+import { HelpView } from './components/HelpView.tsx';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton.tsx';
 
-type NavView = 'pipeline' | 'approvals' | 'agents' | 'evals' | 'specs';
+type NavView = 'home' | 'pipeline' | 'visibility' | 'approvals' | 'agents' | 'evals' | 'specs' | 'help';
 
 const NAV_ITEMS: Array<{ id: NavView; label: string; icon: typeof GitBranch }> = [
   { id: 'pipeline', label: 'Pipeline', icon: GitBranch },
+  { id: 'visibility', label: 'AI Visibility Check', icon: TrendingUp },
   { id: 'approvals', label: 'Approvals', icon: CheckSquare },
   { id: 'agents', label: 'Agents', icon: TerminalSquare },
   { id: 'evals', label: 'Evals', icon: FlaskConical },
   { id: 'specs', label: 'Specs', icon: FileCode2 },
+  { id: 'help', label: 'Help', icon: HelpCircle },
 ];
 
 export default function App() {
-  const [view, setView] = useState<NavView>('pipeline');
-  const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [view, setView] = useState<NavView>('home');
+  const [darkMode, setDarkMode] = useState<boolean>(() => {
+    return window.matchMedia('(prefers-color-scheme: dark)').matches;
+  });
+
+  // Accessibility state
+  const [showWelcomeTour, setShowWelcomeTour] = useState<boolean>(() => {
+    return !localStorage.getItem('rectify_tour_completed');
+  });
+  const [showSettings, setShowSettings] = useState(false);
+  const [textSize, setTextSize] = useState<'normal' | 'large' | 'xlarge'>('normal');
+  const [highContrast, setHighContrast] = useState(false);
 
   const [runs, setRuns] = useState<PipelineRun[]>(() => loadRuns());
   const [approvals, setApprovals] = useState<ApprovalRecord[]>(() => loadApprovals());
@@ -57,6 +82,22 @@ export default function App() {
   const [compareResults, setCompareResults] = useState<Record<string, Record<string, EvalRunResult>>>(
     () => loadCompareResults()
   );
+
+  useEffect(() => {
+    if (darkMode) {
+      document.documentElement.classList.add('dark');
+    } else {
+      document.documentElement.classList.remove('dark');
+    }
+  }, [darkMode]);
+
+  useEffect(() => {
+    if (highContrast) {
+      document.documentElement.classList.add('contrast-more');
+    } else {
+      document.documentElement.classList.remove('contrast-more');
+    }
+  }, [highContrast]);
 
   useEffect(() => saveRuns(runs), [runs]);
   useEffect(() => saveApprovals(approvals), [approvals]);
@@ -98,7 +139,9 @@ export default function App() {
   };
 
   const handleDeleteApproval = (id: string) => {
-    setApprovals((prev) => prev.filter((a) => a.id !== id));
+    if (window.confirm('Delete this? You cannot get it back.')) {
+      setApprovals((prev) => prev.filter((a) => a.id !== id));
+    }
   };
 
   const handleLoadSampleApprovals = () => {
@@ -127,40 +170,31 @@ export default function App() {
 
   const pendingApprovals = approvals.filter((a) => a.state === 'pending').length;
 
-  const activeNavLabel = NAV_ITEMS.find((n) => n.id === view)?.label ?? 'Pipeline';
-
   return (
-    <div className="min-h-screen flex bg-slate-50 text-slate-900">
-      {/* Mobile backdrop */}
-      {mobileNavOpen && (
-        <div
-          className="fixed inset-0 z-30 bg-slate-900/30 lg:hidden"
-          onClick={() => setMobileNavOpen(false)}
-          aria-hidden="true"
-        />
-      )}
-
-      {/* Left sidebar */}
-      <aside
-        className={`fixed inset-y-0 left-0 z-40 w-60 bg-white border-r border-slate-200 flex flex-col transition-transform duration-150 lg:static lg:translate-x-0 ${
-          mobileNavOpen ? 'translate-x-0' : '-translate-x-full'
-        }`}
-      >
-        <div className="h-14 px-5 flex items-center justify-between border-b border-slate-200 shrink-0">
-          <span className="font-display text-base font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0">
-            Rectify Studio
-          </span>
+    <div className={`min-h-screen flex flex-col bg-[#fafaf9] dark:bg-slate-950 text-stone-900 dark:text-stone-100 transition-colors ${highContrast ? 'contrast-125' : ''}`}>
+      {/* Top Navigation / Header */}
+      <header className="sticky top-0 z-40 bg-white/90 dark:bg-slate-900/90 backdrop-blur-md border-b border-stone-200 dark:border-stone-800 h-16 px-4 sm:px-8 flex items-center justify-between gap-4">
+        <div className="flex items-center gap-3">
           <button
             type="button"
-            onClick={() => setMobileNavOpen(false)}
-            aria-label="Close navigation"
-            className="lg:hidden p-1.5 text-slate-500 hover:text-slate-900 rounded-md"
+            onClick={() => setView('home')}
+            className="flex items-center gap-2.5 text-left group"
+            aria-label="Rectify Studio Home"
           >
-            <X className="w-4 h-4" />
+            <div className="w-9 h-9 rounded-xl bg-teal-700 dark:bg-teal-600 flex items-center justify-center text-white shadow-md group-hover:scale-105 transition-transform">
+              <Compass className="w-5 h-5" aria-hidden="true" />
+            </div>
+            <div>
+              <span className="font-display text-lg font-bold tracking-tight text-teal-800 dark:text-teal-400 block leading-tight">
+                Rectify Studio
+              </span>
+              <span className="text-[11px] text-stone-500 dark:text-stone-400 block">AI Search Optimization</span>
+            </div>
           </button>
         </div>
 
-        <nav aria-label="Workspace navigation" className="flex-1 px-3 py-4 space-y-1">
+        {/* Desktop Nav Items */}
+        <nav aria-label="Desktop workspace navigation" className="hidden lg:flex items-center gap-1 bg-stone-100 dark:bg-stone-800/60 p-1 rounded-xl">
           {NAV_ITEMS.map((item) => {
             const Icon = item.icon;
             const active = view === item.id;
@@ -168,23 +202,18 @@ export default function App() {
               <button
                 key={item.id}
                 type="button"
-                onClick={() => {
-                  setView(item.id);
-                  setMobileNavOpen(false);
-                }}
+                onClick={() => setView(item.id)}
                 aria-current={active ? 'page' : undefined}
-                className={`w-full flex items-center justify-between gap-2 px-3 py-2 text-sm font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                className={`flex items-center gap-2 px-3 py-2 text-xs font-medium rounded-lg transition-all ${
                   active
-                    ? 'bg-slate-100 text-blue-700'
-                    : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
+                    ? 'bg-white dark:bg-stone-700 text-teal-800 dark:text-teal-300 shadow-xs font-semibold'
+                    : 'text-stone-600 dark:text-stone-400 hover:text-stone-900 dark:hover:text-stone-200'
                 }`}
               >
-                <span className="inline-flex items-center gap-2.5">
-                  <Icon className="w-4 h-4 shrink-0" />
-                  <span>{item.label}</span>
-                </span>
+                <Icon className="w-4 h-4 shrink-0" aria-hidden="true" />
+                <span>{item.label}</span>
                 {item.id === 'approvals' && pendingApprovals > 0 && (
-                  <span className="text-xs font-mono tabular-nums text-amber-700">
+                  <span className="ml-1 px-1.5 py-0.5 text-xs font-mono font-bold bg-amber-100 text-amber-800 dark:bg-amber-900/50 dark:text-amber-300 rounded-full">
                     {pendingApprovals}
                   </span>
                 )}
@@ -193,93 +222,213 @@ export default function App() {
           })}
         </nav>
 
-        <div className="px-5 py-4 border-t border-slate-200 text-xs text-slate-500 space-y-3">
-          <PWAInstallButton />
-          <div className="space-y-1">
-            <p className="font-medium text-slate-700">Three-agent contract</p>
-            <p className="leading-relaxed">
-              Orchestrator → Search / Process → Content-Rectify
-            </p>
-          </div>
+        {/* Right actions: Settings, Dark mode toggle & export */}
+        <div className="flex items-center gap-2 sm:gap-3">
+          <button
+            type="button"
+            onClick={() => setShowSettings(true)}
+            aria-label="Open accessibility settings"
+            className="p-2.5 rounded-xl border border-stone-200 dark:border-stone-700 bg-white dark:bg-stone-800 text-stone-700 dark:text-stone-300 hover:bg-stone-50 dark:hover:bg-stone-700 transition-colors"
+            title="Accessibility Settings"
+          >
+            <Sliders className="w-4 h-4" />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setDarkMode(!darkMode)}
+            aria-label="Toggle dark mode"
+            className="p-2.5 rounded-xl border border-stone-200 dark:border-stone-700 bg-white dark:bg-stone-800 text-stone-700 dark:text-stone-300 hover:bg-stone-50 dark:hover:bg-stone-700 transition-colors"
+          >
+            {darkMode ? <Sun className="w-4 h-4 text-amber-400" /> : <Moon className="w-4 h-4 text-stone-600" />}
+          </button>
+
+          <button
+            type="button"
+            onClick={exportSpecsBundle}
+            className="hidden sm:inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-xl border border-stone-300 dark:border-stone-600 bg-white dark:bg-stone-800 text-stone-700 dark:text-stone-300 hover:bg-stone-50 dark:hover:bg-stone-700 transition-colors"
+          >
+            <Download className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>Export JSON</span>
+          </button>
         </div>
-      </aside>
+      </header>
 
-      {/* Main viewport */}
-      <div className="flex-1 min-w-0 flex flex-col">
-        <header className="h-14 bg-white border-b border-slate-200 px-4 sm:px-6 flex items-center justify-between gap-8 shrink-0">
-          <div className="flex items-center gap-3 min-w-0">
-            <button
-              type="button"
-              onClick={() => setMobileNavOpen(true)}
-              aria-label="Open navigation"
-              className="lg:hidden p-1.5 text-slate-600 hover:text-slate-900 rounded-md shrink-0"
-            >
-              <Menu className="w-5 h-5" />
-            </button>
-            <p className="text-sm text-slate-500 truncate whitespace-nowrap">
-              <span>Workspace</span>
-              <span aria-hidden="true" className="mx-2 text-slate-300">/</span>
-              <span className="font-medium text-slate-900">{activeNavLabel}</span>
+      {/* Main Content Viewport */}
+      <main className="flex-1 pb-24 lg:pb-12 max-w-[1440px] w-full mx-auto px-4 sm:px-8 pt-6">
+        {view === 'home' && (
+          <div className="max-w-4xl mx-auto py-12 sm:py-20 text-center space-y-8">
+            <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-teal-50 dark:bg-teal-950/60 border border-teal-200 dark:border-teal-800 text-teal-800 dark:text-teal-300 text-xs font-semibold">
+              <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Autonomous Multi-Agent AEO Workbench</span>
+            </div>
+
+            <h1 className="font-display text-4xl sm:text-6xl font-bold tracking-tight text-stone-900 dark:text-stone-100 max-w-3xl mx-auto leading-tight">
+              Get recommended by AI search tools without paying for expensive marketing software
+            </h1>
+
+            <p className="text-lg sm:text-xl text-stone-600 dark:text-stone-300 max-w-2xl mx-auto">
+              Rectify Studio coordinates three specialized AI agents to audit your website positioning, verify claims across search engines, and generate precise corrective content for your team to approve and publish.
             </p>
-          </div>
 
-          <div className="flex items-center shrink-0">
-            {view === 'specs' ? (
+            <div className="pt-4 flex flex-col sm:flex-row items-center justify-center gap-4">
               <button
                 type="button"
-                onClick={exportSpecsBundle}
-                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-md transition-colors whitespace-nowrap shrink-0"
+                onClick={() => setView('visibility')}
+                className="btn-accent text-base px-8 shadow-lg shadow-orange-500/25"
               >
-                <Download className="w-3.5 h-3.5" />
-                <span>Export Bundle</span>
+                <span>AI Visibility Check</span>
+                <ArrowRight className="w-5 h-5" aria-hidden="true" />
               </button>
-            ) : (
               <button
                 type="button"
-                onClick={exportSpecsBundle}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 border border-slate-300 hover:bg-slate-50 rounded-md transition-colors whitespace-nowrap shrink-0"
+                onClick={() => setView('pipeline')}
+                className="inline-flex items-center justify-center gap-2 px-6 py-3 text-base font-semibold rounded-xl border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-800 text-stone-800 dark:text-stone-200 hover:bg-stone-50 dark:hover:bg-stone-700 transition-colors min-h-[48px]"
               >
-                <Download className="w-3.5 h-3.5" />
-                <span>Export JSON</span>
+                <ShieldCheck className="w-5 h-5 text-teal-700 dark:text-teal-400" aria-hidden="true" />
+                <span>Create Content Pipeline</span>
               </button>
-            )}
-          </div>
-        </header>
+            </div>
 
-        <main className="flex-1 p-4 sm:p-6 max-w-[1440px] w-full mx-auto">
-          {view === 'pipeline' && (
-            <PipelineView
-              runs={runs}
-              onSaveRun={handleSaveRun}
-              onQueueActions={handleQueueActions}
-              onOpenApprovals={() => setView('approvals')}
-            />
-          )}
-          {view === 'approvals' && (
-            <ApprovalsView
-              approvals={approvals}
-              onUpdateApproval={handleUpdateApproval}
-              onDeleteApproval={handleDeleteApproval}
-              onLoadSample={handleLoadSampleApprovals}
-              onGoToPipeline={() => setView('pipeline')}
-            />
-          )}
-          {view === 'agents' && <AgentsView />}
-          {view === 'evals' && (
-            <EvalsView
-              customEvals={customEvals}
-              evalResults={evalResults}
-              compareResults={compareResults}
-              onAddCustomEval={(ev) => setCustomEvals((prev) => [...prev, ev])}
-              onDeleteCustomEval={(id) => setCustomEvals((prev) => prev.filter((e) => e.id !== id))}
-              onSaveEvalResults={handleSaveEvalResults}
-              onSaveCompareResult={handleSaveCompareResult}
-            />
-          )}
-          {view === 'specs' && <SpecsView />}
-        </main>
+            <div className="pt-16 grid grid-cols-1 md:grid-cols-3 gap-6 text-left">
+              <div className="card-rounded p-6 space-y-3">
+                <div className="w-10 h-10 rounded-xl bg-teal-50 dark:bg-teal-950/80 text-teal-700 dark:text-teal-300 flex items-center justify-center font-bold">
+                  01
+                </div>
+                <h3 className="font-display text-lg font-bold text-stone-900 dark:text-stone-100">AI Visibility Check</h3>
+                <p className="text-stone-600 dark:text-stone-400 text-sm leading-relaxed">
+                  Answer 6 easy questions and instantly get a budget-aware scorecard across 5 critical AI search areas.
+                </p>
+              </div>
+
+              <div className="card-rounded p-6 space-y-3">
+                <div className="w-10 h-10 rounded-xl bg-teal-50 dark:bg-teal-950/80 text-teal-700 dark:text-teal-300 flex items-center justify-center font-bold">
+                  02
+                </div>
+                <h3 className="font-display text-lg font-bold text-stone-900 dark:text-stone-100">Search &amp; Process</h3>
+                <p className="text-stone-600 dark:text-stone-400 text-sm leading-relaxed">
+                  Queries self-hosted search and safely fetches web pages using SSRF-guarded Chromium headless tools.
+                </p>
+              </div>
+
+              <div className="card-rounded p-6 space-y-3">
+                <div className="w-10 h-10 rounded-xl bg-teal-50 dark:bg-teal-950/80 text-teal-700 dark:text-teal-300 flex items-center justify-center font-bold">
+                  03
+                </div>
+                <h3 className="font-display text-lg font-bold text-stone-900 dark:text-stone-100">Content Rectify</h3>
+                <p className="text-stone-600 dark:text-stone-400 text-sm leading-relaxed">
+                  Synthesizes factual citations and produces verified correction tasks for your human approval gate.
+                </p>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {view === 'pipeline' && (
+          <PipelineView
+            runs={runs}
+            onSaveRun={handleSaveRun}
+            onQueueActions={handleQueueActions}
+            onOpenApprovals={() => setView('approvals')}
+          />
+        )}
+        {view === 'visibility' && (
+          <VisibilityCheckView
+            onFixForMe={() => {
+              setView('pipeline');
+            }}
+          />
+        )}
+        {view === 'approvals' && (
+          <ApprovalsView
+            approvals={approvals}
+            onUpdateApproval={handleUpdateApproval}
+            onDeleteApproval={handleDeleteApproval}
+            onLoadSample={handleLoadSampleApprovals}
+            onGoToPipeline={() => setView('pipeline')}
+          />
+        )}
+        {view === 'agents' && <AgentsView />}
+        {view === 'evals' && (
+          <EvalsView
+            customEvals={customEvals}
+            evalResults={evalResults}
+            compareResults={compareResults}
+            onAddCustomEval={(ev) => setCustomEvals((prev) => [...prev, ev])}
+            onDeleteCustomEval={(id) => setCustomEvals((prev) => prev.filter((e) => e.id !== id))}
+            onSaveEvalResults={handleSaveEvalResults}
+            onSaveCompareResult={handleSaveCompareResult}
+          />
+        )}
+        {view === 'specs' && <SpecsView />}
+        {view === 'help' && <HelpView />}
+      </main>
+
+      {/* Mobile / Compact Bottom Tab Bar */}
+      <div className="fixed bottom-0 inset-x-0 z-40 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-t border-stone-200 dark:border-stone-800 lg:hidden px-2 py-2 flex items-center justify-around" role="navigation" aria-label="Mobile Navigation">
+        <button
+          type="button"
+          onClick={() => setView('home')}
+          className={`flex flex-col items-center gap-1 px-2.5 py-1 text-[11px] font-medium rounded-xl transition-colors ${
+            view === 'home' ? 'text-teal-700 dark:text-teal-400 font-bold' : 'text-stone-500 dark:text-stone-400'
+          }`}
+          aria-label="Home"
+        >
+          <Compass className="w-5 h-5" aria-hidden="true" />
+          <span>Home</span>
+        </button>
+        {NAV_ITEMS.map((item) => {
+          const Icon = item.icon;
+          const active = view === item.id;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => setView(item.id)}
+              className={`relative flex flex-col items-center gap-1 px-2.5 py-1 text-[11px] font-medium rounded-xl transition-colors ${
+                active ? 'text-teal-700 dark:text-teal-400 font-bold' : 'text-stone-500 dark:text-stone-400'
+              }`}
+              aria-label={item.label}
+            >
+              <Icon className="w-5 h-5" aria-hidden="true" />
+              <span className="truncate max-w-[64px]">{item.label}</span>
+              {item.id === 'approvals' && pendingApprovals > 0 && (
+                <span className="absolute top-0.5 right-2 w-4 h-4 text-[10px] font-mono font-bold bg-amber-500 text-white rounded-full flex items-center justify-center">
+                  {pendingApprovals}
+                </span>
+              )}
+            </button>
+          );
+        })}
       </div>
+
       <OfflineIndicator />
+      <RectifyGuide
+        currentView={view}
+        onNavigate={(v) => setView(v as NavView)}
+        onAutofillForm={(fields) => {
+          if (fields.view) setView(fields.view as NavView);
+        }}
+      />
+
+      {showWelcomeTour && (
+        <WelcomeTour
+          onComplete={() => {
+            localStorage.setItem('rectify_tour_completed', 'true');
+            setShowWelcomeTour(false);
+          }}
+        />
+      )}
+
+      <SettingsModal
+        isOpen={showSettings}
+        onClose={() => setShowSettings(false)}
+        textSize={textSize}
+        setTextSize={setTextSize}
+        highContrast={highContrast}
+        setHighContrast={setHighContrast}
+        onReplayTour={() => setShowWelcomeTour(true)}
+      />
     </div>
   );
 }

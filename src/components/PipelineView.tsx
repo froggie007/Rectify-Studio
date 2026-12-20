@@ -1,9 +1,22 @@
-import { useState } from 'react';
-import { ArrowRight, Loader2, Play, RotateCcw } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import {
+  ArrowLeft,
+  ArrowRight,
+  BookOpen,
+  CheckCircle2,
+  ExternalLink,
+  FileText,
+  Loader2,
+  Play,
+  RotateCcw,
+  Search,
+  Settings,
+  Sparkles,
+  Wrench,
+} from 'lucide-react';
 import {
   AGENT_SPECS,
   DEFAULT_MODEL,
-  PIPELINE_PRESETS,
   SUPPORTED_MODELS,
 } from '../../shared/specs.ts';
 import type {
@@ -17,8 +30,18 @@ import type {
 } from '../../shared/specs.ts';
 import { apiRunAgent } from '../lib/api.ts';
 import { makeId } from '../lib/storage.ts';
-import { AgentOutputView } from './AgentOutputView.tsx';
-import { formatTimestamp, statusTone } from './JsonViewer.tsx';
+
+type GoalType = 'recommend' | 'fix' | 'research';
+
+const EXAMPLE_STARTUP = {
+  goal: 'recommend' as GoalType,
+  companyName: 'TaskPulse',
+  targetDomain: 'taskpulse.io',
+  whatYouOffer: 'Simple Kanban project management software for remote startup teams',
+  whoIsItFor: 'Early-stage founders, product managers, and remote engineering leads',
+  goalDetail: 'What do AI search tools say about our pricing page and how can we get recommended for lightweight project management?',
+  existingContent: 'TaskPulse starts at $15/month per user with unlimited boards and real-time sync.',
+};
 
 export function PipelineView({
   runs,
@@ -31,33 +54,63 @@ export function PipelineView({
   onQueueActions: (run: PipelineRun, plan: ContentRectifyOutput) => void;
   onOpenApprovals: () => void;
 }) {
-  const [userRequest, setUserRequest] = useState(PIPELINE_PRESETS[0].userRequest);
-  const [targetDomain, setTargetDomain] = useState(PIPELINE_PRESETS[0].targetDomain);
-  const [credentialMode, setCredentialMode] = useState<CredentialMode>(PIPELINE_PRESETS[0].credentialMode);
-  const [existingContent, setExistingContent] = useState(PIPELINE_PRESETS[0].existingContent);
+  // Step navigation (1 to 5)
+  const [step, setStep] = useState<number>(() => {
+    const saved = localStorage.getItem('rectify_wizard_step');
+    return saved ? parseInt(saved, 10) : 1;
+  });
+
+  const [goal, setGoal] = useState<GoalType>(() => {
+    return (localStorage.getItem('rectify_wizard_goal') as GoalType) || 'recommend';
+  });
+
+  const [companyName, setCompanyName] = useState(() => localStorage.getItem('rectify_wizard_company') || '');
+  const [targetDomain, setTargetDomain] = useState(() => localStorage.getItem('rectify_wizard_domain') || '');
+  const [whatYouOffer, setWhatYouOffer] = useState(() => localStorage.getItem('rectify_wizard_offer') || '');
+  const [whoIsItFor, setWhoIsItFor] = useState(() => localStorage.getItem('rectify_wizard_aud') || '');
+  const [goalDetail, setGoalDetail] = useState(() => localStorage.getItem('rectify_wizard_detail') || '');
+  const [existingContent, setExistingContent] = useState(() => localStorage.getItem('rectify_wizard_existing') || '');
+
+  // Advanced options (closed by default)
+  const [showAdvanced, setShowAdvanced] = useState(false);
+  const [credentialMode, setCredentialMode] = useState<CredentialMode>('server_key');
   const [model, setModel] = useState<ModelId>(DEFAULT_MODEL);
 
   const [activeRunId, setActiveRunId] = useState<string | null>(runs[0]?.id ?? null);
   const [busy, setBusy] = useState(false);
   const [busyLabel, setBusyLabel] = useState('');
   const [error, setError] = useState<string | null>(null);
-  const [clarifyReply, setClarifyReply] = useState('');
+
+  // Persist wizard progress
+  useEffect(() => {
+    localStorage.setItem('rectify_wizard_step', String(step));
+    localStorage.setItem('rectify_wizard_goal', goal);
+    localStorage.setItem('rectify_wizard_company', companyName);
+    localStorage.setItem('rectify_wizard_domain', targetDomain);
+    localStorage.setItem('rectify_wizard_offer', whatYouOffer);
+    localStorage.setItem('rectify_wizard_aud', whoIsItFor);
+    localStorage.setItem('rectify_wizard_detail', goalDetail);
+    localStorage.setItem('rectify_wizard_existing', existingContent);
+  }, [step, goal, companyName, targetDomain, whatYouOffer, whoIsItFor, goalDetail, existingContent]);
 
   const activeRun = runs.find((r) => r.id === activeRunId) ?? null;
 
-  const applyPreset = (presetId: string) => {
-    const preset = PIPELINE_PRESETS.find((p) => p.id === presetId);
-    if (!preset) return;
-    setUserRequest(preset.userRequest);
-    setTargetDomain(preset.targetDomain);
-    setCredentialMode(preset.credentialMode);
-    setExistingContent(preset.existingContent);
-    setError(null);
+  const handleFillExample = () => {
+    setGoal(EXAMPLE_STARTUP.goal);
+    setCompanyName(EXAMPLE_STARTUP.companyName);
+    setTargetDomain(EXAMPLE_STARTUP.targetDomain);
+    setWhatYouOffer(EXAMPLE_STARTUP.whatYouOffer);
+    setWhoIsItFor(EXAMPLE_STARTUP.whoIsItFor);
+    setGoalDetail(EXAMPLE_STARTUP.goalDetail);
+    setExistingContent(EXAMPLE_STARTUP.existingContent);
   };
 
-  const handleStartNewRun = async () => {
+  const handleStartWorkflow = async () => {
+    const userRequest = `Company: ${companyName || 'My Startup'}. Offering: ${whatYouOffer}. Audience: ${whoIsItFor}. Request: ${goalDetail}`;
+    
+    setStep(4); // "Working on it" step
     setBusy(true);
-    setBusyLabel('Running Orchestrator');
+    setBusyLabel('Planning execution with Orchestrator...');
     setError(null);
 
     const runId = makeId('run');
@@ -69,13 +122,14 @@ export function PipelineView({
     };
 
     try {
+      // Step 1: Orchestrator
       const result = await apiRunAgent<OrchestratorOutput>({
         agentId: 'orchestrator',
         model,
         runtimeInput,
       });
 
-      const step: PipelineStep = {
+      const step1: PipelineStep = {
         id: makeId('step'),
         turn: 1,
         timestamp: new Date().toISOString(),
@@ -84,7 +138,7 @@ export function PipelineView({
         result,
       };
 
-      const nextRun = applyOrchestratorOutcome(
+      let currentRun = applyOrchestratorOutcome(
         {
           id: runId,
           createdAt: new Date().toISOString(),
@@ -93,7 +147,7 @@ export function PipelineView({
           credentialMode,
           existingContent,
           model,
-          steps: [step],
+          steps: [step1],
           status: 'running',
           lastHandoff: null,
           lastSearchReport: null,
@@ -105,626 +159,571 @@ export function PipelineView({
         result.error
       );
 
-      onSaveRun(nextRun);
-      setActiveRunId(nextRun.id);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to run Orchestrator.');
-    } finally {
-      setBusy(false);
-      setBusyLabel('');
-    }
-  };
-
-  const handleDispatchNext = async (run: PipelineRun) => {
-    if (!run.pendingDispatch) return;
-    setBusy(true);
-    setError(null);
-
-    const target = run.pendingDispatch;
-    setBusyLabel(
-      target === 'search_process'
-        ? 'Running Search / Process (google_search + url_context)'
-        : 'Running Content-Rectify'
-    );
-
-    try {
-      if (target === 'search_process') {
-        const handoff = run.lastHandoff;
-        const runtimeInput = { handoff };
+      // If Orchestrator dispatched Search / Process, execute it automatically for the user
+      if (currentRun.pendingDispatch === 'search_process' && currentRun.lastHandoff) {
+        setBusyLabel('Researching your topic across AI search engines...');
+        const spInput = { handoff: currentRun.lastHandoff };
         const spResult = await apiRunAgent<SearchProcessOutput>({
           agentId: 'search_process',
-          model: run.model,
-          runtimeInput,
+          model,
+          runtimeInput: spInput,
           toolMode: 'live',
         });
 
-        const spStep: PipelineStep = {
+        const step2: PipelineStep = {
           id: makeId('step'),
-          turn: run.steps.length + 1,
+          turn: 2,
           timestamp: new Date().toISOString(),
           agentId: 'search_process',
-          input: runtimeInput,
+          input: spInput,
           result: spResult,
         };
 
         const searchReport = spResult.valid ? spResult.parsed : null;
-        const updatedAfterSp: PipelineRun = {
-          ...run,
-          steps: [...run.steps, spStep],
-          lastSearchReport: searchReport ?? run.lastSearchReport,
+        currentRun = {
+          ...currentRun,
+          steps: [...currentRun.steps, step2],
+          lastSearchReport: searchReport ?? currentRun.lastSearchReport,
           pendingDispatch: null,
-          status: searchReport ? 'running' : 'error',
-        };
-        onSaveRun(updatedAfterSp);
-
-        if (!searchReport) {
-          setBusy(false);
-          setBusyLabel('');
-          return;
-        }
-
-        // Return control to Orchestrator for next one-dispatch-per-turn decision
-        setBusyLabel('Returning search_report to Orchestrator');
-        const orchInput = {
-          user_request: run.userRequest,
-          credential_mode: run.credentialMode,
-          prior_result: searchReport,
-          target_domain: run.targetDomain || null,
-        };
-        const orchResult = await apiRunAgent<OrchestratorOutput>({
-          agentId: 'orchestrator',
-          model: run.model,
-          runtimeInput: orchInput,
-        });
-
-        const orchStep: PipelineStep = {
-          id: makeId('step'),
-          turn: updatedAfterSp.steps.length + 1,
-          timestamp: new Date().toISOString(),
-          agentId: 'orchestrator',
-          input: orchInput,
-          result: orchResult,
         };
 
-        const finalRun = applyOrchestratorOutcome(
-          {
-            ...updatedAfterSp,
-            steps: [...updatedAfterSp.steps, orchStep],
-          },
-          orchResult.valid ? orchResult.parsed : null,
-          orchResult.error
-        );
-        onSaveRun(finalRun);
-      } else {
-        // Code-enforced rule 6: never dispatch content_rectify without at least one finding
-        if (!run.lastSearchReport || run.lastSearchReport.findings.length === 0) {
-          setError('Blocked in code: Orchestrator rule 6 forbids dispatching content_rectify without at least one search_report finding.');
-          onSaveRun({ ...run, pendingDispatch: null, status: 'blocked' });
-          setBusy(false);
-          setBusyLabel('');
-          return;
-        }
+        if (searchReport && searchReport.findings.length > 0) {
+          setBusyLabel('Writing recommended content & rectification plan...');
+          const crInput = {
+            handoff: currentRun.lastHandoff,
+            search_report: searchReport,
+            existing_content: existingContent.trim() || null,
+          };
 
-        const runtimeInput = {
-          handoff: run.lastHandoff,
-          search_report: run.lastSearchReport,
-          existing_content: run.existingContent.trim() || null,
-        };
+          const crResult = await apiRunAgent<ContentRectifyOutput>({
+            agentId: 'content_rectify',
+            model,
+            runtimeInput: crInput,
+          });
 
-        const crResult = await apiRunAgent<ContentRectifyOutput>({
-          agentId: 'content_rectify',
-          model: run.model,
-          runtimeInput,
-        });
-
-        const crStep: PipelineStep = {
-          id: makeId('step'),
-          turn: run.steps.length + 1,
-          timestamp: new Date().toISOString(),
-          agentId: 'content_rectify',
-          input: runtimeInput,
-          result: crResult,
-        };
-
-        const plan = crResult.valid ? crResult.parsed : null;
-        const nextStatus = !plan
-          ? 'error'
-          : plan.status === 'ok' && plan.actions.length > 0
-            ? 'needs_approval'
-            : plan.status === 'needs_input'
-              ? 'clarify'
-              : 'blocked';
-
-        onSaveRun({
-          ...run,
-          steps: [...run.steps, crStep],
-          lastRectificationPlan: plan,
-          pendingDispatch: null,
-          status: nextStatus,
-        });
-      }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Specialist dispatch failed.');
-    } finally {
-      setBusy(false);
-      setBusyLabel('');
-    }
-  };
-
-  const handleResumeClarify = async (run: PipelineRun) => {
-    if (!clarifyReply.trim()) return;
-    setBusy(true);
-    setBusyLabel('Re-running Orchestrator with clarification');
-    setError(null);
-
-    const combinedRequest = run.userRequest
-      ? `${run.userRequest}\n\nClarification: ${clarifyReply.trim()}`
-      : clarifyReply.trim();
-
-    const runtimeInput = {
-      user_request: combinedRequest,
-      credential_mode: run.credentialMode,
-      prior_result: run.lastSearchReport,
-      target_domain: run.targetDomain || null,
-    };
-
-    try {
-      const orchResult = await apiRunAgent<OrchestratorOutput>({
-        agentId: 'orchestrator',
-        model: run.model,
-        runtimeInput,
-      });
-
-      const step: PipelineStep = {
-        id: makeId('step'),
-        turn: run.steps.length + 1,
-        timestamp: new Date().toISOString(),
-        agentId: 'orchestrator',
-        input: runtimeInput,
-        result: orchResult,
-      };
-
-      const nextRun = applyOrchestratorOutcome(
-        {
-          ...run,
-          userRequest: combinedRequest,
-          steps: [...run.steps, step],
-        },
-        orchResult.valid ? orchResult.parsed : null,
-        orchResult.error
-      );
-      onSaveRun(nextRun);
-      setClarifyReply('');
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to continue run.');
-    } finally {
-      setBusy(false);
-      setBusyLabel('');
-    }
-  };
-
-  const handleRunBoundedLoop = async () => {
-    setBusy(true);
-    setBusyLabel('Running bounded loop (POST /api/turn, max 6 turns)');
-    setError(null);
-
-    try {
-      const response = await fetch('/api/turn', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          user_id: 'studio-operator',
-          user_request: userRequest,
-          credential_mode: credentialMode,
-          target_domain: targetDomain.trim() || null,
-          prior_result: null,
-          model,
-          existing_content: existingContent.trim() || null,
-        }),
-      });
-      const data = await response.json();
-      if (!response.ok && !Array.isArray(data?.steps)) {
-        throw new Error(data?.error || data?.summary || `Bounded loop failed (${response.status})`);
-      }
-
-      const steps: PipelineStep[] = Array.isArray(data.steps)
-        ? data.steps.map((s: { turn: number; agentId: PipelineStep['agentId']; input: Record<string, unknown>; result: PipelineStep['result'] }) => ({
+          const step3: PipelineStep = {
             id: makeId('step'),
-            turn: s.turn,
+            turn: 3,
             timestamp: new Date().toISOString(),
-            agentId: s.agentId,
-            input: s.input,
-            result: s.result,
-          }))
-        : [];
+            agentId: 'content_rectify',
+            input: crInput,
+            result: crResult,
+          };
 
-      const searchReport = (data.search_report ?? null) as SearchProcessOutput | null;
-      const pendingActions = Array.isArray(data.actions) ? data.actions : [];
-      const plan: ContentRectifyOutput | null =
-        data.decision === 'pending_approval'
-          ? {
-              status: 'ok',
-              actions: pendingActions,
-              summary: data.summary ?? '',
-            }
-          : null;
-
-      const status: PipelineRun['status'] =
-        data.decision === 'pending_approval'
-          ? 'needs_approval'
-          : data.decision === 'clarify'
-            ? 'clarify'
-            : data.decision === 'complete'
-              ? 'complete'
-              : 'blocked';
-
-      const nextRun: PipelineRun = {
-        id: makeId('run'),
-        createdAt: new Date().toISOString(),
-        userRequest,
-        targetDomain: targetDomain.trim(),
-        credentialMode,
-        existingContent,
-        model,
-        steps,
-        status,
-        lastHandoff: null,
-        lastSearchReport: searchReport,
-        lastRectificationPlan: plan,
-        pendingDispatch: null,
-        actionsQueued: false,
-      };
-
-      onSaveRun(nextRun);
-      setActiveRunId(nextRun.id);
-
-      if (plan && plan.actions.length > 0) {
-        onQueueActions(nextRun, plan);
+          const plan = crResult.valid ? crResult.parsed : null;
+          currentRun = {
+            ...currentRun,
+            steps: [...currentRun.steps, step3],
+            lastRectificationPlan: plan,
+            status: plan && plan.actions.length > 0 ? 'needs_approval' : 'complete',
+          };
+        }
       }
-      if (!response.ok && data?.summary) {
-        setError(data.summary);
-      }
+
+      onSaveRun(currentRun);
+      setActiveRunId(currentRun.id);
+      setStep(5); // Go to readable results card step
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Bounded loop failed.');
+      setError(err instanceof Error ? err.message : 'Pipeline execution failed.');
+      setStep(3);
     } finally {
       setBusy(false);
       setBusyLabel('');
     }
+  };
+
+  const handleResetWizard = () => {
+    setStep(1);
+    setGoal('recommend');
+    setCompanyName('');
+    setTargetDomain('');
+    setWhatYouOffer('');
+    setWhoIsItFor('');
+    setGoalDetail('');
+    setExistingContent('');
+    localStorage.removeItem('rectify_wizard_step');
+    localStorage.removeItem('rectify_wizard_goal');
+    localStorage.removeItem('rectify_wizard_company');
+    localStorage.removeItem('rectify_wizard_domain');
+    localStorage.removeItem('rectify_wizard_offer');
+    localStorage.removeItem('rectify_wizard_aud');
+    localStorage.removeItem('rectify_wizard_detail');
+    localStorage.removeItem('rectify_wizard_existing');
   };
 
   return (
-    <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
-      {/* Left column: Run configuration & recent runs */}
-      <div className="xl:col-span-4 space-y-6">
-        <section className="bg-white border border-slate-200 rounded-lg p-5 space-y-4">
-          <div className="space-y-1">
-            <h2 className="text-base font-semibold text-slate-900">Runtime input</h2>
-            <p className="text-xs text-slate-500">
-              Sent as user message JSON so each agent system instruction stays static.
-            </p>
+    <div className="max-w-3xl mx-auto space-y-6">
+      {/* Wizard Header & Progress Bar */}
+      <div className="card-rounded p-6 sm:p-8 space-y-6 bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800">
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div>
+            <span className="text-xs font-bold uppercase tracking-wider text-teal-700 dark:text-teal-400">
+              Guided Setup · Step {step} of 5
+            </span>
+            <h1 className="font-display text-2xl sm:text-3xl font-bold text-stone-900 dark:text-stone-100 mt-1">
+              {step === 1 && 'What do you want to do?'}
+              {step === 2 && 'Tell us about your startup'}
+              {step === 3 && 'Anything already on your website?'}
+              {step === 4 && 'Working on your request'}
+              {step === 5 && 'Your Recommended Content & Strategy'}
+            </h1>
           </div>
 
-          <div className="space-y-1.5">
-            <span className="block text-xs font-medium text-slate-600">Load example</span>
-            <div className="flex flex-wrap gap-1.5">
-              {PIPELINE_PRESETS.map((preset) => (
-                <button
-                  key={preset.id}
-                  type="button"
-                  onClick={() => applyPreset(preset.id)}
-                  className="px-2.5 py-1 text-xs text-slate-700 bg-slate-100 hover:bg-slate-200 rounded transition-colors whitespace-nowrap shrink-0"
-                >
-                  {preset.label}
-                </button>
-              ))}
+          {step < 4 && (
+            <button
+              type="button"
+              onClick={handleFillExample}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg bg-teal-50 dark:bg-teal-950/70 text-teal-800 dark:text-teal-300 border border-teal-200 dark:border-teal-800 hover:bg-teal-100 transition-colors"
+            >
+              <Sparkles className="w-3.5 h-3.5" />
+              <span>Show me an example</span>
+            </button>
+          )}
+        </div>
+
+        {/* Progress bar */}
+        <div className="w-full bg-stone-100 dark:bg-stone-800 h-2.5 rounded-full overflow-hidden">
+          <div
+            className="bg-teal-700 dark:bg-teal-500 h-full transition-all duration-300 ease-out"
+            style={{ width: `${(step / 5) * 100}%` }}
+          />
+        </div>
+
+        {/* Step 1: Goal Selection */}
+        {step === 1 && (
+          <div className="space-y-6 pt-2">
+            <p className="text-stone-600 dark:text-stone-300">
+              Choose the primary objective for your startup’s AI search visibility.
+            </p>
+
+            <div className="grid grid-cols-1 gap-4">
+              {[
+                {
+                  id: 'recommend' as GoalType,
+                  title: 'Write content that AI search tools will recommend',
+                  desc: 'Generate authoritative answers, comparisons, and structured pages that ChatGPT, Perplexity, and Claude cite.',
+                  icon: Sparkles,
+                },
+                {
+                  id: 'fix' as GoalType,
+                  title: 'Fix wrong or outdated information on my website',
+                  desc: 'Identify discrepancies between marketing claims and actual product pricing or specs, and rectify them.',
+                  icon: Wrench,
+                },
+                {
+                  id: 'research' as GoalType,
+                  title: 'Just research a question for me',
+                  desc: 'Find out what AI engines and web sources currently say about your category or competitors without editing files.',
+                  icon: Search,
+                },
+              ].map((item) => {
+                const Icon = item.icon;
+                const selected = goal === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => setGoal(item.id)}
+                    className={`w-full text-left p-5 rounded-2xl border-2 transition-all flex items-start gap-4 ${
+                      selected
+                        ? 'border-teal-700 dark:border-teal-500 bg-teal-50/50 dark:bg-teal-950/30 shadow-sm'
+                        : 'border-stone-200 dark:border-stone-700 bg-white dark:bg-stone-800 hover:border-stone-300'
+                    }`}
+                  >
+                    <div className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
+                      selected ? 'bg-teal-700 text-white' : 'bg-stone-100 dark:bg-stone-700 text-stone-700 dark:text-stone-300'
+                    }`}>
+                      <Icon className="w-5 h-5" />
+                    </div>
+                    <div className="space-y-1">
+                      <h3 className="font-display font-bold text-stone-900 dark:text-stone-100 text-base">
+                        {item.title}
+                      </h3>
+                      <p className="text-sm text-stone-600 dark:text-stone-400 leading-relaxed">
+                        {item.desc}
+                      </p>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="pt-4 flex justify-end">
+              <button
+                type="button"
+                onClick={() => setStep(2)}
+                className="btn-accent"
+              >
+                <span>Continue</span>
+                <ArrowRight className="w-4 h-4" />
+              </button>
             </div>
           </div>
+        )}
 
-          <div className="space-y-1.5">
-            <label htmlFor="pipeline-request" className="block text-xs font-medium text-slate-700">
-              user_request
-            </label>
-            <textarea
-              id="pipeline-request"
-              rows={4}
-              value={userRequest}
-              onChange={(e) => setUserRequest(e.target.value)}
-              placeholder="Describe the research goal or domain content change..."
-              className="w-full px-3 py-2 text-sm text-slate-900 bg-white border border-slate-300 rounded-md focus:outline-none focus:border-blue-700 resize-y"
-            />
-          </div>
+        {/* Step 2: Tell us about your startup */}
+        {step === 2 && (
+          <div className="space-y-5 pt-2">
+            <p className="text-stone-600 dark:text-stone-300">
+              Provide basic context so the agents can tailor the research and content to your exact audience.
+            </p>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div className="space-y-1.5">
+                <label htmlFor="company-name" className="block text-xs font-semibold text-stone-700 dark:text-stone-300">
+                  Company name
+                </label>
+                <input
+                  id="company-name"
+                  type="text"
+                  value={companyName}
+                  onChange={(e) => setCompanyName(e.target.value)}
+                  placeholder="e.g. TaskPulse"
+                  className="w-full px-4 py-3 text-base rounded-xl border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-800 text-stone-900 dark:text-stone-100 focus:outline-none focus:border-teal-700"
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <label htmlFor="target-domain" className="block text-xs font-semibold text-stone-700 dark:text-stone-300">
+                  Website address (optional)
+                </label>
+                <input
+                  id="target-domain"
+                  type="text"
+                  value={targetDomain}
+                  onChange={(e) => setTargetDomain(e.target.value)}
+                  placeholder="e.g. taskpulse.io"
+                  className="w-full px-4 py-3 text-base rounded-xl border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-800 text-stone-900 dark:text-stone-100 focus:outline-none focus:border-teal-700 font-mono text-sm"
+                />
+              </div>
+            </div>
+
             <div className="space-y-1.5">
-              <label htmlFor="pipeline-domain" className="block text-xs font-medium text-slate-700">
-                target_domain
+              <label htmlFor="what-you-offer" className="block text-xs font-semibold text-stone-700 dark:text-stone-300">
+                What do you offer?
               </label>
               <input
-                id="pipeline-domain"
+                id="what-you-offer"
                 type="text"
-                value={targetDomain}
-                onChange={(e) => setTargetDomain(e.target.value)}
-                placeholder="docs.example.com"
-                className="w-full px-3 py-2 text-sm font-mono text-slate-900 bg-white border border-slate-300 rounded-md focus:outline-none focus:border-blue-700"
+                value={whatYouOffer}
+                onChange={(e) => setWhatYouOffer(e.target.value)}
+                placeholder="e.g. Simple Kanban project management software for remote startup teams"
+                className="w-full px-4 py-3 text-base rounded-xl border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-800 text-stone-900 dark:text-stone-100 focus:outline-none focus:border-teal-700"
               />
             </div>
 
             <div className="space-y-1.5">
-              <label htmlFor="pipeline-model" className="block text-xs font-medium text-slate-700">
-                Model
+              <label htmlFor="who-is-it-for" className="block text-xs font-semibold text-stone-700 dark:text-stone-300">
+                Who is it for?
               </label>
-              <select
-                id="pipeline-model"
-                value={model}
-                onChange={(e) => setModel(e.target.value as ModelId)}
-                className="w-full px-3 py-2 text-sm text-slate-900 bg-white border border-slate-300 rounded-md focus:outline-none focus:border-blue-700"
+              <input
+                id="who-is-it-for"
+                type="text"
+                value={whoIsItFor}
+                onChange={(e) => setWhoIsItFor(e.target.value)}
+                placeholder="e.g. Early-stage founders and remote engineering leads"
+                className="w-full px-4 py-3 text-base rounded-xl border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-800 text-stone-900 dark:text-stone-100 focus:outline-none focus:border-teal-700"
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <label htmlFor="goal-detail" className="block text-xs font-semibold text-stone-700 dark:text-stone-300">
+                What do you want people to find out?
+              </label>
+              <textarea
+                id="goal-detail"
+                rows={3}
+                value={goalDetail}
+                onChange={(e) => setGoalDetail(e.target.value)}
+                placeholder="e.g. What do AI search tools say about our pricing page and how can we get recommended for lightweight project management?"
+                className="w-full px-4 py-3 text-base rounded-xl border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-800 text-stone-900 dark:text-stone-100 focus:outline-none focus:border-teal-700 resize-y"
+              />
+            </div>
+
+            <div className="pt-4 flex items-center justify-between">
+              <button
+                type="button"
+                onClick={() => setStep(1)}
+                className="inline-flex items-center gap-2 px-5 py-3 text-sm font-semibold rounded-xl border border-stone-300 dark:border-stone-700 text-stone-700 dark:text-stone-300 hover:bg-stone-50 dark:hover:bg-stone-800 transition-colors"
               >
-                {SUPPORTED_MODELS.map((m) => (
-                  <option key={m.id} value={m.id}>
-                    {m.label}
-                  </option>
-                ))}
-              </select>
+                <ArrowLeft className="w-4 h-4" />
+                <span>Back</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setStep(3)}
+                className="btn-accent"
+              >
+                <span>Continue</span>
+                <ArrowRight className="w-4 h-4" />
+              </button>
             </div>
           </div>
+        )}
 
-          <div className="space-y-1.5">
-            <span className="block text-xs font-medium text-slate-700">
-              credential_mode <span className="font-normal text-slate-500">(routing input)</span>
-            </span>
-            <div className="grid grid-cols-3 gap-1 p-1 bg-slate-100 rounded-md">
-              {(['server_key', 'byok', 'none'] as CredentialMode[]).map((mode) => (
-                <button
-                  key={mode}
-                  type="button"
-                  onClick={() => setCredentialMode(mode)}
-                  className={`px-2 py-1.5 text-xs font-mono rounded transition-colors whitespace-nowrap shrink-0 ${
-                    credentialMode === mode
-                      ? 'bg-white text-slate-900 font-medium shadow-xs'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  {mode}
-                </button>
-              ))}
+        {/* Step 3: Existing content paste */}
+        {step === 3 && (
+          <div className="space-y-5 pt-2">
+            <p className="text-stone-600 dark:text-stone-300">
+              If you already have text on your website about this topic, paste it here so the AI can check it for contradictions or improvements. (Optional)
+            </p>
+
+            <div className="space-y-1.5">
+              <label htmlFor="existing-content" className="block text-xs font-semibold text-stone-700 dark:text-stone-300">
+                Existing website copy or snippet
+              </label>
+              <textarea
+                id="existing-content"
+                rows={5}
+                value={existingContent}
+                onChange={(e) => setExistingContent(e.target.value)}
+                placeholder="e.g. TaskPulse starts at $15/month per user with unlimited boards and real-time sync."
+                className="w-full px-4 py-3 text-base rounded-xl border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-800 text-stone-900 dark:text-stone-100 focus:outline-none focus:border-teal-700 font-mono text-sm resize-y"
+              />
             </div>
-          </div>
 
-          <div className="space-y-1.5">
-            <label htmlFor="pipeline-existing" className="block text-xs font-medium text-slate-700">
-              existing_content <span className="font-normal text-slate-500">(optional, passed to Content-Rectify)</span>
-            </label>
-            <textarea
-              id="pipeline-existing"
-              rows={3}
-              value={existingContent}
-              onChange={(e) => setExistingContent(e.target.value)}
-              placeholder="Paste existing page URL and snippet to check for contradictions..."
-              className="w-full px-3 py-2 text-xs font-mono text-slate-900 bg-white border border-slate-300 rounded-md focus:outline-none focus:border-blue-700 resize-y"
-            />
-          </div>
+            {/* Advanced options (closed by default) */}
+            <div className="pt-2 border-t border-stone-200 dark:border-stone-800">
+              <button
+                type="button"
+                onClick={() => setShowAdvanced(!showAdvanced)}
+                className="text-xs font-semibold text-teal-700 dark:text-teal-400 hover:underline flex items-center gap-1.5"
+              >
+                <Settings className="w-3.5 h-3.5" />
+                <span>{showAdvanced ? 'Hide advanced settings' : 'Advanced settings (AI model & credentials)'}</span>
+              </button>
 
-          <button
-            type="button"
-            disabled={busy}
-            onClick={handleStartNewRun}
-            className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-medium text-white bg-blue-700 hover:bg-blue-800 disabled:bg-slate-300 rounded-md transition-colors whitespace-nowrap"
-          >
-            {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Play className="w-4 h-4" />}
-            <span>{busy ? 'Running...' : 'Start Orchestrator Turn'}</span>
-          </button>
+              {showAdvanced && (
+                <div className="mt-4 p-4 rounded-xl bg-stone-50 dark:bg-stone-800/50 space-y-4 text-sm">
+                  <div className="space-y-1.5">
+                    <label htmlFor="adv-model" className="block text-xs font-semibold text-stone-700 dark:text-stone-300">
+                      AI Model
+                    </label>
+                    <select
+                      id="adv-model"
+                      value={model}
+                      onChange={(e) => setModel(e.target.value as ModelId)}
+                      className="w-full px-3 py-2 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-800 text-stone-900 dark:text-stone-100"
+                    >
+                      {SUPPORTED_MODELS.map((m) => (
+                        <option key={m.id} value={m.id}>{m.label}</option>
+                      ))}
+                    </select>
+                  </div>
 
-          <button
-            type="button"
-            disabled={busy}
-            onClick={handleRunBoundedLoop}
-            className="w-full inline-flex items-center justify-center gap-2 px-4 py-2 text-xs font-medium text-slate-800 border border-slate-300 hover:bg-slate-50 disabled:text-slate-400 rounded-md transition-colors whitespace-nowrap"
-          >
-            <span>Run Bounded Loop (max 6)</span>
-          </button>
-        </section>
-
-        {/* Run history */}
-        {runs.length > 0 && (
-          <section className="bg-white border border-slate-200 rounded-lg overflow-hidden">
-            <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between">
-              <h3 className="text-sm font-semibold text-slate-900">Recent runs</h3>
-              <span className="text-xs text-slate-500 tabular-nums">{runs.length}</span>
-            </div>
-            <div className="divide-y divide-slate-200 max-h-72 overflow-y-auto">
-              {runs.map((run) => {
-                const selected = run.id === activeRunId;
-                return (
-                  <button
-                    key={run.id}
-                    type="button"
-                    onClick={() => setActiveRunId(run.id)}
-                    className={`w-full text-left px-5 py-3 transition-colors space-y-1 ${
-                      selected ? 'bg-slate-50' : 'hover:bg-slate-50/70'
-                    }`}
-                  >
-                    <p className="text-xs font-medium text-slate-900 line-clamp-1">
-                      {run.userRequest || '(empty request)'}
-                    </p>
-                    <div className="flex items-center gap-2 text-xs text-slate-500 tabular-nums">
-                      <span className={`font-medium ${statusTone(run.status)}`}>{run.status}</span>
-                      <span aria-hidden="true">·</span>
-                      <span>{run.steps.length} {run.steps.length === 1 ? 'step' : 'steps'}</span>
-                      <span aria-hidden="true">·</span>
-                      <span>{formatTimestamp(run.createdAt)}</span>
+                  <div className="space-y-1.5">
+                    <span className="block text-xs font-semibold text-stone-700 dark:text-stone-300">Credential Mode</span>
+                    <div className="grid grid-cols-3 gap-2">
+                      {(['server_key', 'byok', 'none'] as CredentialMode[]).map((mode) => (
+                        <button
+                          key={mode}
+                          type="button"
+                          onClick={() => setCredentialMode(mode)}
+                          className={`px-3 py-2 text-xs font-mono rounded-lg border transition-colors ${
+                            credentialMode === mode
+                              ? 'border-teal-700 bg-teal-50 dark:bg-teal-950/60 text-teal-800 dark:text-teal-300 font-bold'
+                              : 'border-stone-300 dark:border-stone-700 text-stone-600 dark:text-stone-400'
+                          }`}
+                        >
+                          {mode}
+                        </button>
+                      ))}
                     </div>
-                  </button>
-                );
-              })}
+                  </div>
+                </div>
+              )}
             </div>
-          </section>
-        )}
-      </div>
 
-      {/* Right column: Active pipeline trace */}
-      <div className="xl:col-span-8 space-y-4">
-        {error && (
-          <div className="p-4 border border-red-200 bg-red-50 rounded-lg text-sm text-red-800">
-            {error}
+            <div className="pt-4 flex items-center justify-between">
+              <button
+                type="button"
+                onClick={() => setStep(2)}
+                className="inline-flex items-center gap-2 px-5 py-3 text-sm font-semibold rounded-xl border border-stone-300 dark:border-stone-700 text-stone-700 dark:text-stone-300 hover:bg-stone-50 dark:hover:bg-stone-800 transition-colors"
+              >
+                <ArrowLeft className="w-4 h-4" />
+                <span>Back</span>
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={handleStartWorkflow}
+                className="btn-accent"
+              >
+                {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Play className="w-4 h-4" />}
+                <span>Start AI Analysis</span>
+              </button>
+            </div>
           </div>
         )}
 
-        {busy && (
-          <div className="p-4 bg-white border border-slate-200 rounded-lg flex items-center gap-3 text-sm text-slate-700">
-            <Loader2 className="w-4 h-4 animate-spin text-blue-700 shrink-0" />
-            <span>{busyLabel || 'Executing agent turn...'}</span>
-          </div>
-        )}
-
-        {!activeRun ? (
-          <div className="bg-white border border-slate-200 rounded-lg p-8 space-y-6">
-            <div className="space-y-2 max-w-2xl">
-              <h2 className="text-lg font-semibold text-slate-900">
-                One-dispatch-per-turn execution
+        {/* Step 4: Working on it (Loading animation) */}
+        {step === 4 && (
+          <div className="py-16 text-center space-y-6">
+            <div className="w-16 h-16 rounded-2xl bg-teal-50 dark:bg-teal-950/60 text-teal-700 dark:text-teal-400 flex items-center justify-center mx-auto shadow-sm">
+              <Loader2 className="w-8 h-8 animate-spin" />
+            </div>
+            <div className="space-y-2">
+              <h2 className="font-display text-xl font-bold text-stone-900 dark:text-stone-100">
+                {busyLabel || 'Researching your topic...'}
               </h2>
-              <p className="text-sm text-slate-600 leading-relaxed">
-                Start a run on the left to watch the Orchestrator route your request through a shared
-                handoff envelope. Every output is validated strictly against its JSON schema on the
-                server before the next specialist can run.
+              <p className="text-stone-600 dark:text-stone-400 text-sm max-w-md mx-auto">
+                Our multi-agent team is planning queries, checking search engines, and structuring the best content recommendations for your startup.
               </p>
             </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-6 pt-4 border-t border-slate-200">
-              {(['orchestrator', 'search_process', 'content_rectify'] as const).map((id) => {
-                const spec = AGENT_SPECS[id];
-                return (
-                  <div key={id} className="space-y-1.5">
-                    <p className="text-xs font-mono text-slate-500">
-                      {spec.index}. {spec.id}
-                    </p>
-                    <h3 className="text-sm font-semibold text-slate-900">{spec.name}</h3>
-                    <p className="text-xs text-slate-600 leading-relaxed">{spec.role}</p>
-                    <p className="text-xs text-slate-500 pt-1">
-                      Tools: {spec.buildTools.length > 0 ? spec.buildTools.join(', ') : 'None'}
-                    </p>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-        ) : (
-          <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
-            {/* Run header */}
-            <div className="px-6 py-4 border-b border-slate-200 flex flex-wrap items-start justify-between gap-4">
-              <div className="space-y-1 min-w-0 flex-1">
-                <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 tabular-nums">
-                  <span className={`font-medium ${statusTone(activeRun.status)}`}>{activeRun.status}</span>
-                  <span aria-hidden="true">·</span>
-                  <span>{activeRun.model}</span>
-                  <span aria-hidden="true">·</span>
-                  <span>credential_mode: {activeRun.credentialMode}</span>
-                  {activeRun.targetDomain && (
-                    <>
-                      <span aria-hidden="true">·</span>
-                      <span className="font-mono">{activeRun.targetDomain}</span>
-                    </>
-                  )}
-                </div>
-                <h2 className="text-base font-semibold text-slate-900 break-words">
-                  {activeRun.userRequest || '(empty request)'}
-                </h2>
-              </div>
-
-              <div className="flex items-center gap-2 shrink-0">
-                {activeRun.pendingDispatch && (
+            {error && (
+              <div className="p-4 bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800 rounded-xl text-sm text-red-800 dark:text-red-300 max-w-md mx-auto">
+                {error}
+                <div className="mt-3">
                   <button
                     type="button"
-                    disabled={busy}
-                    onClick={() => handleDispatchNext(activeRun)}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 disabled:bg-slate-300 rounded-md transition-colors whitespace-nowrap shrink-0"
+                    onClick={() => setStep(3)}
+                    className="px-4 py-2 bg-red-700 text-white rounded-lg text-xs font-semibold"
                   >
-                    <span>
-                      Dispatch{' '}
-                      {activeRun.pendingDispatch === 'search_process'
-                        ? 'Search / Process'
-                        : 'Content-Rectify'}
-                    </span>
-                    <ArrowRight className="w-3.5 h-3.5" />
-                  </button>
-                )}
-                {activeRun.actionsQueued && (
-                  <button
-                    type="button"
-                    onClick={onOpenApprovals}
-                    className="px-3.5 py-2 text-xs font-medium text-slate-800 border border-slate-300 hover:bg-slate-50 rounded-md transition-colors whitespace-nowrap shrink-0"
-                  >
-                    Review in Approvals
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => {
-                    setActiveRunId(null);
-                    setError(null);
-                  }}
-                  title="Clear selection"
-                  className="p-2 text-slate-500 hover:text-slate-800 rounded-md transition-colors"
-                >
-                  <RotateCcw className="w-4 h-4" />
-                </button>
-              </div>
-            </div>
-
-            {/* Clarification reply prompt when status is clarify */}
-            {activeRun.status === 'clarify' && activeRun.credentialMode !== 'none' && (
-              <div className="px-6 py-4 border-b border-slate-200 bg-slate-50 space-y-2.5">
-                <label htmlFor="clarify-input" className="block text-xs font-medium text-slate-700">
-                  Provide clarification to continue this run
-                </label>
-                <div className="flex flex-col sm:flex-row gap-2">
-                  <input
-                    id="clarify-input"
-                    type="text"
-                    value={clarifyReply}
-                    onChange={(e) => setClarifyReply(e.target.value)}
-                    placeholder="Add target domain, scope, or answer the clarifying questions..."
-                    className="flex-1 px-3 py-2 text-sm bg-white border border-slate-300 rounded-md focus:outline-none focus:border-blue-700"
-                  />
-                  <button
-                    type="button"
-                    disabled={busy || !clarifyReply.trim()}
-                    onClick={() => handleResumeClarify(activeRun)}
-                    className="px-4 py-2 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 disabled:bg-slate-300 rounded-md transition-colors whitespace-nowrap shrink-0"
-                  >
-                    Continue Run
+                    Try Again
                   </button>
                 </div>
               </div>
             )}
+          </div>
+        )}
 
-            {/* Trace steps */}
-            <div className="divide-y divide-slate-200">
-              {activeRun.steps.map((step) => {
-                const spec = AGENT_SPECS[step.agentId];
-                return (
-                  <div key={step.id} className="p-6 space-y-4">
-                    <div className="flex flex-wrap items-baseline justify-between gap-2">
-                      <h3 className="text-sm font-semibold text-slate-900">
-                        {String(step.turn).padStart(2, '0')}. {spec.name}
-                      </h3>
-                      <span className="text-xs font-mono text-slate-500 tabular-nums">
-                        {formatTimestamp(step.timestamp)}
-                      </span>
-                    </div>
-
-                    <AgentOutputView
-                      result={step.result}
-                      actionsQueued={activeRun.actionsQueued}
-                      onQueueActions={
-                        step.agentId === 'content_rectify'
-                          ? (plan) => onQueueActions(activeRun, plan)
-                          : undefined
-                      }
-                    />
+        {/* Step 5: Results as readable cards */}
+        {step === 5 && (
+          <div className="space-y-6 pt-2">
+            {activeRun && activeRun.lastRectificationPlan ? (
+              <div className="space-y-6">
+                <div className="p-4 rounded-2xl bg-teal-50 dark:bg-teal-950/40 border border-teal-200 dark:border-teal-800 text-teal-900 dark:text-teal-200 text-sm flex items-start gap-3">
+                  <CheckCircle2 className="w-5 h-5 text-teal-700 dark:text-teal-400 shrink-0 mt-0.5" />
+                  <div className="space-y-1">
+                    <p className="font-semibold">Analysis complete!</p>
+                    <p className="text-stone-700 dark:text-stone-300 leading-relaxed">
+                      {activeRun.lastRectificationPlan.summary || 'We have prepared recommended content updates and citation checks based on live AI search analysis.'}
+                    </p>
                   </div>
-                );
-              })}
-            </div>
+                </div>
+
+                {/* Readable rectification action cards */}
+                <div className="space-y-4">
+                  <h3 className="font-display font-bold text-stone-900 dark:text-stone-100 text-lg">
+                    Recommended Actions ({activeRun.lastRectificationPlan.actions.length})
+                  </h3>
+
+                  {activeRun.lastRectificationPlan.actions.map((action, idx) => (
+                    <div key={idx} className="p-6 rounded-2xl bg-stone-50 dark:bg-stone-800/60 border border-stone-200 dark:border-stone-700 space-y-4">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="px-2.5 py-1 rounded-full text-xs font-semibold bg-teal-100 text-teal-800 dark:bg-teal-900/60 dark:text-teal-300 uppercase tracking-wide">
+                          {action.action}
+                        </span>
+                        {action.target_url && (
+                          <a
+                            href={action.target_url}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="text-xs text-teal-700 dark:text-teal-400 hover:underline inline-flex items-center gap-1 font-mono"
+                          >
+                            <span>{action.target_url}</span>
+                            <ExternalLink className="w-3 h-3" />
+                          </a>
+                        )}
+                      </div>
+
+                      <div className="space-y-1">
+                        <h4 className="font-display font-bold text-stone-900 dark:text-stone-100 text-base">
+                          {action.title || 'Untitled Action'}
+                        </h4>
+                        <p className="text-sm text-stone-600 dark:text-stone-300 leading-relaxed">
+                          {action.rationale || 'Recommended content update to improve AI search engine visibility and accuracy.'}
+                        </p>
+                      </div>
+
+                      {action.content && (
+                        <div className="space-y-1.5 pt-2 border-t border-stone-200 dark:border-stone-700">
+                          <span className="block text-xs font-semibold text-stone-500">Suggested content snippet:</span>
+                          <div className="p-4 rounded-xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 font-mono text-xs text-stone-800 dark:text-stone-200 whitespace-pre-wrap leading-relaxed max-h-60 overflow-y-auto">
+                            {action.content}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+
+                {/* Sources used */}
+                {activeRun.lastSearchReport && activeRun.lastSearchReport.findings.length > 0 && (
+                  <div className="p-6 rounded-2xl bg-stone-50 dark:bg-stone-800/60 border border-stone-200 dark:border-stone-700 space-y-3">
+                    <h3 className="font-display font-bold text-stone-900 dark:text-stone-100 text-sm flex items-center gap-2">
+                      <BookOpen className="w-4 h-4 text-teal-700 dark:text-teal-400" />
+                      <span>Sources &amp; Search Findings</span>
+                    </h3>
+                    <ul className="space-y-2 text-xs">
+                      {activeRun.lastSearchReport.findings.map((f, i) => (
+                        <li key={i} className="flex items-start gap-2 text-stone-600 dark:text-stone-300">
+                          <span className="text-teal-700 dark:text-teal-400 font-bold">•</span>
+                          <div className="space-y-0.5 flex-1">
+                            <p className="font-medium text-stone-900 dark:text-stone-100">{f.claim}</p>
+                            {f.source_url && (
+                              <a
+                                href={f.source_url}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="text-teal-700 dark:text-teal-400 hover:underline inline-flex items-center gap-1 font-mono text-[11px]"
+                              >
+                                <span>{f.source_url}</span>
+                                <ExternalLink className="w-2.5 h-2.5" />
+                              </a>
+                            )}
+                          </div>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+
+                <div className="pt-4 flex flex-wrap items-center justify-between gap-4">
+                  <button
+                    type="button"
+                    onClick={handleResetWizard}
+                    className="inline-flex items-center gap-2 px-5 py-3 text-sm font-semibold rounded-xl border border-stone-300 dark:border-stone-700 text-stone-700 dark:text-stone-300 hover:bg-stone-50 dark:hover:bg-stone-800 transition-colors"
+                  >
+                    <RotateCcw className="w-4 h-4" />
+                    <span>Start over</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (activeRun && activeRun.lastRectificationPlan) {
+                        onQueueActions(activeRun, activeRun.lastRectificationPlan);
+                      }
+                      onOpenApprovals();
+                    }}
+                    className="btn-accent"
+                  >
+                    <span>Send to review</span>
+                    <ArrowRight className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="space-y-6 text-center py-12">
+                <FileText className="w-12 h-12 text-stone-400 mx-auto" />
+                <div className="space-y-2">
+                  <h3 className="font-display font-bold text-lg text-stone-900 dark:text-stone-100">No results found yet</h3>
+                  <p className="text-sm text-stone-600 dark:text-stone-400 max-w-md mx-auto">
+                    Complete the guided setup to run the multi-agent pipeline and generate your startup’s AI search content.
+                  </p>
+                </div>
+                <div>
+                  <button
+                    type="button"
+                    onClick={() => setStep(2)}
+                    className="btn-accent"
+                  >
+                    <span>Back to setup</span>
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         )}
       </div>
@@ -750,7 +749,6 @@ function applyOrchestratorOutcome(
         pendingDispatch: 'search_process',
       };
     case 'dispatch_content_rectify': {
-      // Enforce rule 6 in code
       if (!run.lastSearchReport || run.lastSearchReport.findings.length === 0) {
         return {
           ...run,
