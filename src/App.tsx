@@ -279,36 +279,25 @@ export default function App() {
       {/* Main Content Viewport */}
       <main className="flex-1 pb-24 lg:pb-12 max-w-[1440px] w-full mx-auto px-4 sm:px-8 pt-6">
         {view === 'home' && (
-          <div className="max-w-4xl mx-auto py-12 sm:py-20 text-center space-y-8">
+          <div className="max-w-4xl mx-auto py-16 sm:py-28 text-center space-y-8">
             <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-teal-50 dark:bg-teal-950/60 border border-teal-200 dark:border-teal-800 text-teal-800 dark:text-teal-300 text-xs font-semibold">
               <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
               <span>Autonomous Multi-Agent AEO Workbench</span>
             </div>
 
             <h1 className="font-display text-4xl sm:text-6xl font-bold tracking-tight text-stone-900 dark:text-stone-100 max-w-3xl mx-auto leading-tight">
-              Get recommended by AI search tools without paying for expensive marketing software
+              Rectify Studio helps startups audit AI search visibility and generate recommended content to grow organic traffic.
             </h1>
 
-            <p className="text-lg sm:text-xl text-stone-600 dark:text-stone-300 max-w-2xl mx-auto">
-              Rectify Studio coordinates three specialized AI agents to audit your website positioning, verify claims across search engines, and generate precise corrective content for your team to approve and publish.
-            </p>
-
-            <div className="pt-4 flex flex-col sm:flex-row items-center justify-center gap-4">
-              <button
-                type="button"
-                onClick={() => setView('visibility')}
-                className="btn-accent text-base px-8 shadow-lg shadow-orange-500/25"
-              >
-                <span>AI Visibility Check</span>
-                <ArrowRight className="w-5 h-5" aria-hidden="true" />
-              </button>
+            <div className="pt-6 flex justify-center">
               <button
                 type="button"
                 onClick={() => setView('pipeline')}
-                className="inline-flex items-center justify-center gap-2 px-6 py-3 text-base font-semibold rounded-xl border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-800 text-stone-800 dark:text-stone-200 hover:bg-stone-50 dark:hover:bg-stone-700 transition-colors min-h-[48px]"
+                aria-label="Get started with Rectify Studio"
+                className="btn-accent text-lg px-12 py-4 shadow-xl shadow-orange-500/25"
               >
-                <ShieldCheck className="w-5 h-5 text-teal-700 dark:text-teal-400" aria-hidden="true" />
-                <span>Create Content</span>
+                <span>Get started</span>
+                <ArrowRight className="w-5 h-5" aria-hidden="true" />
               </button>
             </div>
 
