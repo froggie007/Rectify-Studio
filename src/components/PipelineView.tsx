@@ -83,6 +83,7 @@ export function PipelineView({
   const [busy, setBusy] = useState(false);
   const [busyLabel, setBusyLabel] = useState('');
   const [error, setError] = useState<string | null>(null);
+  const [confirmationMessage, setConfirmationMessage] = useState<string | null>(null);
 
   // Persist wizard progress
   useEffect(() => {
@@ -227,7 +228,10 @@ export function PipelineView({
       setActiveRunId(currentRun.id);
       setStep(5); // Go to readable results card step
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Pipeline execution failed.');
+      const msg = err instanceof Error && err.message.includes('free checks')
+        ? err.message
+        : 'We couldn’t complete the content pipeline right now. Please check your inputs and try again, or try a simpler question.';
+      setError(msg);
       setStep(3);
     } finally {
       setBusy(false);
@@ -593,10 +597,16 @@ export function PipelineView({
         {/* Step 5: Results as readable cards */}
         {step === 5 && (
           <div className="space-y-6 pt-2">
+            {confirmationMessage && (
+              <div className="p-4 rounded-xl bg-teal-50 dark:bg-teal-950/80 border border-teal-200 dark:border-teal-800 text-teal-800 dark:text-teal-300 text-sm font-semibold">
+                {confirmationMessage}
+              </div>
+            )}
+
             {activeRun && activeRun.lastRectificationPlan ? (
               <div className="space-y-6">
                 <div className="p-4 rounded-2xl bg-teal-50 dark:bg-teal-950/40 border border-teal-200 dark:border-teal-800 text-teal-900 dark:text-teal-200 text-sm flex items-start gap-3">
-                  <CheckCircle2 className="w-5 h-5 text-teal-700 dark:text-teal-400 shrink-0 mt-0.5" />
+                  <CheckCircle2 className="w-5 h-5 text-teal-700 dark:text-teal-400 shrink-0 mt-0.5" aria-hidden="true" />
                   <div className="space-y-1">
                     <p className="font-semibold">Analysis complete!</p>
                     <p className="text-stone-700 dark:text-stone-300 leading-relaxed">
@@ -625,7 +635,7 @@ export function PipelineView({
                             className="text-xs text-teal-700 dark:text-teal-400 hover:underline inline-flex items-center gap-1 font-mono"
                           >
                             <span>{action.target_url}</span>
-                            <ExternalLink className="w-3 h-3" />
+                            <ExternalLink className="w-3 h-3" aria-hidden="true" />
                           </a>
                         )}
                       </div>
@@ -654,7 +664,7 @@ export function PipelineView({
                           onClick={() => onOpenPreview?.(`run_${activeRun.id}_${idx}`)}
                           className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-xl bg-teal-50 dark:bg-teal-950/70 text-teal-800 dark:text-teal-300 border border-teal-200 dark:border-teal-800 hover:bg-teal-100 transition-colors"
                         >
-                          <Eye className="w-3.5 h-3.5" />
+                          <Eye className="w-3.5 h-3.5" aria-hidden="true" />
                           <span>Preview</span>
                         </button>
                       </div>
@@ -666,7 +676,7 @@ export function PipelineView({
                 {activeRun.lastSearchReport && activeRun.lastSearchReport.findings.length > 0 && (
                   <div className="p-6 rounded-2xl bg-stone-50 dark:bg-stone-800/60 border border-stone-200 dark:border-stone-700 space-y-3">
                     <h3 className="font-display font-bold text-stone-900 dark:text-stone-100 text-sm flex items-center gap-2">
-                      <BookOpen className="w-4 h-4 text-teal-700 dark:text-teal-400" />
+                      <BookOpen className="w-4 h-4 text-teal-700 dark:text-teal-400" aria-hidden="true" />
                       <span>Sources &amp; Search Findings</span>
                     </h3>
                     <ul className="space-y-2 text-xs">
@@ -683,7 +693,7 @@ export function PipelineView({
                                 className="text-teal-700 dark:text-teal-400 hover:underline inline-flex items-center gap-1 font-mono text-[11px]"
                               >
                                 <span>{f.source_url}</span>
-                                <ExternalLink className="w-2.5 h-2.5" />
+                                <ExternalLink className="w-2.5 h-2.5" aria-hidden="true" />
                               </a>
                             )}
                           </div>
@@ -699,7 +709,7 @@ export function PipelineView({
                     onClick={handleResetWizard}
                     className="inline-flex items-center gap-2 px-5 py-3 text-sm font-semibold rounded-xl border border-stone-300 dark:border-stone-700 text-stone-700 dark:text-stone-300 hover:bg-stone-50 dark:hover:bg-stone-800 transition-colors"
                   >
-                    <RotateCcw className="w-4 h-4" />
+                    <RotateCcw className="w-4 h-4" aria-hidden="true" />
                     <span>Start over</span>
                   </button>
 
@@ -709,12 +719,14 @@ export function PipelineView({
                       if (activeRun && activeRun.lastRectificationPlan) {
                         onQueueActions(activeRun, activeRun.lastRectificationPlan);
                       }
+                      setConfirmationMessage('Done! Actions sent to review.');
+                      setTimeout(() => setConfirmationMessage(null), 3500);
                       onOpenApprovals();
                     }}
                     className="btn-accent"
                   >
                     <span>Send to review</span>
-                    <ArrowRight className="w-4 h-4" />
+                    <ArrowRight className="w-4 h-4" aria-hidden="true" />
                   </button>
                 </div>
               </div>

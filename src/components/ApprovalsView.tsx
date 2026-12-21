@@ -33,6 +33,8 @@ export function ApprovalsView({
   const [showTechMap, setShowTechMap] = useState<Record<string, boolean>>({});
   const [notesMap, setNotesMap] = useState<Record<string, string>>({});
 
+  const [confirmationMessage, setConfirmationMessage] = useState<string | null>(null);
+
   const filtered = approvals.filter((item) => {
     if (filter !== 'all' && item.state !== filter) return false;
     return true;
@@ -49,6 +51,9 @@ export function ApprovalsView({
       reviewedAt: new Date().toISOString(),
       lastVerification: null,
     });
+    const label = state === 'approved' ? 'Item approved' : state === 'rejected' ? 'Item rejected' : 'Marked as needs changes';
+    setConfirmationMessage(`Done! ${label}.`);
+    setTimeout(() => setConfirmationMessage(null), 3500);
   };
 
   const handleCopyText = (id: string, text: string) => {
@@ -61,7 +66,7 @@ export function ApprovalsView({
     return (
       <div className="card-rounded p-10 sm:p-16 max-w-xl mx-auto text-center space-y-6 bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800">
         <div className="w-16 h-16 rounded-2xl bg-teal-50 dark:bg-teal-950/60 text-teal-700 dark:text-teal-400 flex items-center justify-center mx-auto shadow-sm">
-          <CheckCircle2 className="w-8 h-8" />
+          <CheckCircle2 className="w-8 h-8" aria-hidden="true" />
         </div>
         <div className="space-y-2">
           <h2 className="font-display text-2xl font-bold text-stone-900 dark:text-stone-100">
@@ -94,6 +99,12 @@ export function ApprovalsView({
 
   return (
     <div className="max-w-3xl mx-auto space-y-6">
+      {confirmationMessage && (
+        <div className="p-4 rounded-xl bg-teal-50 dark:bg-teal-950/80 border border-teal-200 dark:border-teal-800 text-teal-800 dark:text-teal-300 text-sm font-semibold">
+          {confirmationMessage}
+        </div>
+      )}
+
       {/* Top Banner & Counter */}
       <div className="card-rounded p-6 sm:p-8 bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 flex flex-wrap items-center justify-between gap-4">
         <div>
@@ -115,6 +126,7 @@ export function ApprovalsView({
                 key={tab}
                 type="button"
                 onClick={() => setFilter(tab)}
+                aria-label={`Filter by ${tab}`}
                 className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors capitalize ${
                   filter === tab
                     ? 'bg-white dark:bg-stone-700 text-teal-800 dark:text-teal-300 shadow-xs'
@@ -179,10 +191,11 @@ export function ApprovalsView({
                 <button
                   type="button"
                   onClick={() => onDeleteApproval(item.id)}
+                  aria-label="Remove item"
                   title="Remove item"
                   className="p-2 text-stone-400 hover:text-red-600 rounded-lg transition-colors"
                 >
-                  <Trash2 className="w-4 h-4" />
+                  <Trash2 className="w-4 h-4" aria-hidden="true" />
                 </button>
               </div>
 

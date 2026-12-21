@@ -34,23 +34,14 @@ const FAQS = [
 
 export function HelpView() {
   const [openIdx, setOpenIdx] = useState<number | null>(0);
-  const [supportSent, setSupportSent] = useState(false);
-  const [supportMessage, setSupportMessage] = useState('');
-
-  const handleSendSupport = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!supportMessage.trim()) return;
-    setSupportSent(true);
-    setSupportMessage('');
-    setTimeout(() => setSupportSent(false), 4000);
-  };
+  const [copiedEmail, setCopiedEmail] = useState(false);
 
   return (
     <div className="max-w-3xl mx-auto space-y-8 py-4">
       {/* Header */}
       <div className="card-rounded p-6 sm:p-8 bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 space-y-2">
         <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-teal-50 dark:bg-teal-950/60 text-teal-800 dark:text-teal-300 text-xs font-semibold border border-teal-200 dark:border-teal-800">
-          <HelpCircle className="w-3.5 h-3.5" />
+          <HelpCircle className="w-3.5 h-3.5" aria-hidden="true" />
           <span>Help &amp; Support Center</span>
         </div>
         <h1 className="font-display text-2xl sm:text-3xl font-bold text-stone-900 dark:text-stone-100">
@@ -73,10 +64,11 @@ export function HelpView() {
               <button
                 type="button"
                 onClick={() => setOpenIdx(isOpen ? null : i)}
+                aria-label={`Toggle FAQ: ${faq.q}`}
                 className="w-full text-left p-5 sm:p-6 flex items-center justify-between gap-4 font-display font-bold text-stone-900 dark:text-stone-100 text-base"
               >
                 <span>{faq.q}</span>
-                {isOpen ? <ChevronUp className="w-5 h-5 text-teal-700 shrink-0" /> : <ChevronDown className="w-5 h-5 text-stone-400 shrink-0" />}
+                {isOpen ? <ChevronUp className="w-5 h-5 text-teal-700 shrink-0" aria-hidden="true" /> : <ChevronDown className="w-5 h-5 text-stone-400 shrink-0" aria-hidden="true" />}
               </button>
 
               {isOpen && (
@@ -91,40 +83,30 @@ export function HelpView() {
 
       {/* Contact Support Section */}
       <div className="card-rounded p-6 sm:p-8 bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 space-y-4">
-        <div className="space-y-1">
+        <div className="space-y-2">
           <h2 className="font-display text-xl font-bold text-stone-900 dark:text-stone-100">
             Contact Support
           </h2>
-          <p className="text-sm text-stone-600 dark:text-stone-300">
-            Need additional help? Reach out directly at <a href="mailto:support@example.com" className="font-mono text-teal-700 dark:text-teal-400 underline">support@example.com</a> or send a note below.
+          <p className="text-sm text-stone-600 dark:text-stone-300 leading-relaxed">
+            Need help? Email us at <span className="font-mono font-bold text-teal-700 dark:text-teal-400">support@example.com</span>
           </p>
         </div>
 
-        {supportSent ? (
-          <div className="p-4 rounded-xl bg-green-50 dark:bg-green-950/60 border border-green-200 dark:border-green-800 text-green-800 dark:text-green-300 text-sm font-semibold">
-            Done! Your support message has been sent. We will get back to you shortly.
-          </div>
-        ) : (
-          <form onSubmit={handleSendSupport} className="space-y-4">
-            <textarea
-              rows={3}
-              value={supportMessage}
-              onChange={(e) => setSupportMessage(e.target.value)}
-              placeholder="Type your question or feedback here..."
-              className="w-full px-4 py-3 text-sm rounded-xl border border-stone-300 dark:border-stone-700 bg-stone-50 dark:bg-stone-800 text-stone-900 dark:text-stone-100 focus:outline-none focus:border-teal-700 resize-y"
-              required
-            />
-            <div className="flex justify-end">
-              <button
-                type="submit"
-                className="btn-accent text-xs px-6 py-2.5"
-              >
-                <Mail className="w-4 h-4" />
-                <span>Send message</span>
-              </button>
-            </div>
-          </form>
-        )}
+        <div className="pt-2">
+          <button
+            type="button"
+            onClick={() => {
+              navigator.clipboard.writeText('support@example.com');
+              setCopiedEmail(true);
+              setTimeout(() => setCopiedEmail(false), 2500);
+            }}
+            aria-label="Copy email address"
+            className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold rounded-xl bg-teal-50 dark:bg-teal-950/60 text-teal-800 dark:text-teal-300 border border-teal-200 dark:border-teal-800 hover:bg-teal-100 transition-colors"
+          >
+            <Mail className="w-4 h-4" aria-hidden="true" />
+            <span>{copiedEmail ? 'Saved! Email copied.' : 'Copy email address'}</span>
+          </button>
+        </div>
       </div>
     </div>
   );

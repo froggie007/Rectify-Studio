@@ -85,6 +85,7 @@ export function VisibilityCheckView({
   const [busy, setBusy] = useState(false);
   const [busyLabel, setBusyLabel] = useState('');
   const [error, setError] = useState<string | null>(null);
+  const [confirmationMessage, setConfirmationMessage] = useState<string | null>(null);
 
   useEffect(() => {
     saveVisibilityHistory(history);
@@ -184,9 +185,14 @@ export function VisibilityCheckView({
 
       setHistory((prev) => [newRecord, ...prev]);
       setActiveRecord(newRecord);
+      setConfirmationMessage('Done! Visibility check completed successfully.');
+      setTimeout(() => setConfirmationMessage(null), 3500);
       setStep(4); // Results view
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Visibility check failed.');
+      const msg = err instanceof Error && err.message.includes('free checks')
+        ? err.message
+        : 'We couldn’t complete the visibility audit right now. Please check your website address and try again.';
+      setError(msg);
       setStep(2);
     } finally {
       setBusy(false);
@@ -414,6 +420,12 @@ export function VisibilityCheckView({
       {/* Step 4: Scorecard & Results */}
       {step === 4 && activeRecord && (
         <div className="space-y-6">
+          {confirmationMessage && (
+            <div className="p-4 rounded-xl bg-teal-50 dark:bg-teal-950/80 border border-teal-200 dark:border-teal-800 text-teal-800 dark:text-teal-300 text-sm font-semibold">
+              {confirmationMessage}
+            </div>
+          )}
+
           <div className="card-rounded p-6 sm:p-8 bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 space-y-6">
             <div className="flex flex-wrap items-center justify-between gap-4">
               <div className="space-y-1">
