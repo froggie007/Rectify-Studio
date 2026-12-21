@@ -155,7 +155,15 @@ export function VisibilityCheckView({
       });
 
       if (!evalRes.ok) {
-        throw new Error('Failed to evaluate visibility findings');
+        const errText = await evalRes.text();
+        let errMsg = 'Failed to evaluate visibility findings';
+        try {
+          const errJson = JSON.parse(errText);
+          if (errJson && typeof errJson.error === 'string') errMsg = errJson.error;
+        } catch {
+          if (errText) errMsg = errText;
+        }
+        throw new Error(errMsg);
       }
 
       const evalData = await evalRes.json();

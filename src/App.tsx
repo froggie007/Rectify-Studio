@@ -18,6 +18,7 @@ import {
   Sliders,
   ChevronDown,
   ChevronUp,
+  Eye,
 } from 'lucide-react';
 import type {
   ApprovalRecord,
@@ -41,6 +42,7 @@ import {
 } from './lib/storage.ts';
 import { PipelineView } from './components/PipelineView.tsx';
 import { ApprovalsView } from './components/ApprovalsView.tsx';
+import { PreviewView } from './components/PreviewView.tsx';
 import { AgentsView } from './components/AgentsView.tsx';
 import { EvalsView } from './components/EvalsView.tsx';
 import { SpecsView, exportSpecsBundle } from './components/SpecsView.tsx';
@@ -51,12 +53,13 @@ import { SettingsModal } from './components/SettingsModal.tsx';
 import { HelpView } from './components/HelpView.tsx';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton.tsx';
 
-type NavView = 'home' | 'pipeline' | 'visibility' | 'approvals' | 'agents' | 'evals' | 'specs' | 'help';
+type NavView = 'home' | 'pipeline' | 'visibility' | 'approvals' | 'preview' | 'agents' | 'evals' | 'specs' | 'help';
 
 const PRIMARY_NAV: Array<{ id: NavView; label: string; icon: typeof GitBranch }> = [
   { id: 'pipeline', label: 'Create content', icon: GitBranch },
   { id: 'visibility', label: 'AI Visibility Check', icon: TrendingUp },
   { id: 'approvals', label: 'Review and approve', icon: CheckSquare },
+  { id: 'preview', label: 'Preview', icon: Eye },
 ];
 
 const ADVANCED_NAV: Array<{ id: NavView; label: string; icon: typeof GitBranch }> = [
@@ -67,6 +70,7 @@ const ADVANCED_NAV: Array<{ id: NavView; label: string; icon: typeof GitBranch }
 
 export default function App() {
   const [view, setView] = useState<NavView>('home');
+  const [previewItemId, setPreviewItemId] = useState<string | null>(null);
   const [darkMode, setDarkMode] = useState<boolean>(() => {
     return window.matchMedia('(prefers-color-scheme: dark)').matches;
   });
@@ -348,6 +352,10 @@ export default function App() {
             onSaveRun={handleSaveRun}
             onQueueActions={handleQueueActions}
             onOpenApprovals={() => setView('approvals')}
+            onOpenPreview={(id) => {
+              setPreviewItemId(id);
+              setView('preview');
+            }}
           />
         )}
         {view === 'visibility' && (
@@ -363,6 +371,18 @@ export default function App() {
             onUpdateApproval={handleUpdateApproval}
             onDeleteApproval={handleDeleteApproval}
             onLoadSample={handleLoadSampleApprovals}
+            onGoToPipeline={() => setView('pipeline')}
+            onOpenPreview={(id) => {
+              setPreviewItemId(id);
+              setView('preview');
+            }}
+          />
+        )}
+        {view === 'preview' && (
+          <PreviewView
+            approvals={approvals}
+            runs={runs}
+            initialItemId={previewItemId}
             onGoToPipeline={() => setView('pipeline')}
           />
         )}

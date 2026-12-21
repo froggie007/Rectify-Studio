@@ -111,7 +111,15 @@ export function RectifyGuide({
       });
 
       if (!res.ok) {
-        throw new Error('Guide server error');
+        const errText = await res.text();
+        let errMsg = 'Guide server error';
+        try {
+          const errJson = JSON.parse(errText);
+          if (errJson && typeof errJson.error === 'string') errMsg = errJson.error;
+        } catch {
+          if (errText) errMsg = errText;
+        }
+        throw new Error(errMsg);
       }
 
       const data = await res.json();

@@ -83,6 +83,66 @@ async function startServer(): Promise<void> {
   });
 
   // -------------------------------------------------------------------------
+  // Rate Limiting & 24-Hour Caching Store
+  // -------------------------------------------------------------------------
+  const DAILY_LIMIT = 10;
+  const usageStore = new Map<string, { date: string; count: number }>();
+  const cacheStore = new Map<string, { timestamp: number; data: any }>();
+
+  function getVisitorIp(req: express.Request): string {
+    const forwarded = req.headers['x-forwarded-for'];
+    if (typeof forwarded === 'string') {
+      return forwarded.split(',')[0].trim();
+    }
+    if (Array.isArray(forwarded)) {
+      return forwarded[0];
+    }
+    return req.socket.remoteAddress || '127.0.0.1';
+  }
+
+  function getTodayString(): string {
+    return new Date().toISOString().slice(0, 10);
+  }
+
+  function checkAndIncrementUsage(ip: string): { allowed: boolean; runsLeft: number; runsUsed: number } {
+    const today = getTodayString();
+    let record = usageStore.get(ip);
+    if (!record || record.date !== today) {
+      record = { date: today, count: 0 };
+      usageStore.set(ip, record);
+    }
+    if (record.count >= DAILY_LIMIT) {
+      return { allowed: false, runsLeft: 0, runsUsed: record.count };
+    }
+    record.count += 1;
+    return { allowed: true, runsLeft: DAILY_LIMIT - record.count, runsUsed: record.count };
+  }
+
+  function getVisitorUsage(ip: string): { runsUsed: number; runsLimit: number; runsLeft: number } {
+    const today = getTodayString();
+    const record = usageStore.get(ip);
+    if (!record || record.date !== today) {
+      return { runsUsed: 0, runsLimit: DAILY_LIMIT, runsLeft: DAILY_LIMIT };
+    }
+    const used = Math.min(record.count, DAILY_LIMIT);
+    return { runsUsed: used, runsLimit: DAILY_LIMIT, runsLeft: Math.max(0, DAILY_LIMIT - used) };
+  }
+
+  function getCachedResult(key: string): any | null {
+    const entry = cacheStore.get(key);
+    if (!entry) return null;
+    if (Date.now() - entry.timestamp > 24 * 60 * 60 * 1000) {
+      cacheStore.delete(key);
+      return null;
+    }
+    return entry.data;
+  }
+
+  function setCachedResult(key: string, data: any): void {
+    cacheStore.set(key, { timestamp: Date.now(), data });
+  }
+
+  // -------------------------------------------------------------------------
   // API Routes
   // -------------------------------------------------------------------------
 
@@ -91,6 +151,11 @@ async function startServer(): Promise<void> {
       ok: true,
       serverKeyConfigured: Boolean(process.env.GEMINI_API_KEY?.trim()),
     });
+  });
+
+  app.get('/api/usage', (req, res) => {
+    const ip = getVisitorIp(req);
+    res.json(getVisitorUsage(ip));
   });
 
   app.post('/api/guide', async (req, res) => {
@@ -102,6 +167,20 @@ async function startServer(): Promise<void> {
     const message = typeof body.message === 'string' ? body.message.slice(0, 500) : '';
     const currentView = typeof body.currentView === 'string' ? body.currentView : 'home';
     const history = Array.isArray(body.history) ? body.history.slice(-6) : [];
+
+    const cacheKey = `guide:${message}:${currentView}`;
+    const cached = getCachedResult(cacheKey);
+    if (cached) {
+      res.json(cached);
+      return;
+    }
+
+    const ip = getVisitorIp(req);
+    const usageCheck = checkAndIncrementUsage(ip);
+    if (!usageCheck.allowed) {
+      res.status(429).json({ error: "You have used today's free checks. Come back tomorrow." });
+      return;
+    }
 
     try {
       const apiKey = process.env.GEMINI_API_KEY?.trim();
@@ -139,7 +218,6 @@ Rules:
         parsed = { reply: rawText, suggestions: ['Check AI visibility', 'Create content', 'Review approvals'] };
       }
 
-      // Validate actionType and actionPayload server-side
       let validActionType: 'navigate' | 'fill_form' | null = null;
       let validActionPayload: any = null;
 
@@ -159,12 +237,15 @@ Rules:
         }
       }
 
-      res.json({
+      const resultData = {
         reply: typeof parsed.reply === 'string' ? parsed.reply : 'I am here to help you get recommended by AI search tools.',
         suggestions: Array.isArray(parsed.suggestions) ? parsed.suggestions.slice(0, 4).map(String) : ['Check AI visibility', 'Create content', 'Review approvals'],
         actionType: validActionType,
         actionPayload: validActionPayload,
-      });
+      };
+
+      setCachedResult(cacheKey, resultData);
+      res.json(resultData);
     } catch {
       res.json({
         reply: "I couldn't reach the helper just now. Try again",
@@ -184,7 +265,20 @@ Rules:
 
     const input = isPlainObject(body.input) ? body.input : {};
     const findings = Array.isArray(body.findings) ? body.findings : [];
-    const budget = typeof input.budget === 'string' ? input.budget : 'Nothing';
+
+    const cacheKey = `vis_eval:${JSON.stringify(input)}:${JSON.stringify(findings)}`;
+    const cached = getCachedResult(cacheKey);
+    if (cached) {
+      res.json(cached);
+      return;
+    }
+
+    const ip = getVisitorIp(req);
+    const usageCheck = checkAndIncrementUsage(ip);
+    if (!usageCheck.allowed) {
+      res.status(429).json({ error: "You have used today's free checks. Come back tomorrow." });
+      return;
+    }
 
     try {
       const apiKey = process.env.GEMINI_API_KEY?.trim();
@@ -240,7 +334,6 @@ Rules:
         parsed = { areas: [] };
       }
 
-      // Server-side validation and sanitization of parsed areas
       const validAreas = Array.isArray(parsed.areas) ? parsed.areas.slice(0, 5) : [];
       const sanitizedAreas = validAreas.map((a: any, index: number) => {
         const id = typeof a.id === 'number' ? a.id : index + 1;
@@ -248,7 +341,6 @@ Rules:
         let status = ['green', 'yellow', 'red', 'not_enough_info'].includes(a.status) ? a.status : 'not_enough_info';
         const sources = Array.isArray(a.sources) ? a.sources.map((s: any) => ({ url: String(s.url || ''), claim: String(s.claim || '') })) : [];
 
-        // Enforce rule: never green without cited sources
         if (status === 'green' && sources.length === 0) {
           status = 'yellow';
         }
@@ -268,7 +360,9 @@ Rules:
         return { id, title, status, reason, nextSteps, sources };
       });
 
-      res.json({ areas: sanitizedAreas });
+      const resultData = { areas: sanitizedAreas };
+      setCachedResult(cacheKey, resultData);
+      res.json(resultData);
     } catch (err) {
       res.status(500).json({ error: err instanceof Error ? err.message : 'Evaluation failed' });
     }
@@ -310,6 +404,20 @@ Rules:
     const fixture = toolMode === 'fixture' ? sanitizeFixture(body.fixture) : undefined;
     const maxRetries = typeof body.maxRetries === 'number' ? Math.min(Math.max(Math.floor(body.maxRetries), 0), 3) : 2;
 
+    const cacheKey = `agent_run:${body.agentId}:${model}:${toolMode}:${JSON.stringify(body.runtimeInput)}`;
+    const cached = getCachedResult(cacheKey);
+    if (cached) {
+      res.json(cached);
+      return;
+    }
+
+    const ip = getVisitorIp(req);
+    const usageCheck = checkAndIncrementUsage(ip);
+    if (!usageCheck.allowed) {
+      res.status(429).json({ error: "You have used today's free checks. Come back tomorrow." });
+      return;
+    }
+
     try {
       const result = await runAgent({
         agentId: body.agentId,
@@ -320,6 +428,7 @@ Rules:
         fixture,
         maxRetries,
       });
+      setCachedResult(cacheKey, result);
       res.json(result);
     } catch (err) {
       res.status(500).json({
@@ -386,6 +495,20 @@ Rules:
       return;
     }
 
+    const cacheKey = `evals_run:${model}:${JSON.stringify(evalIds)}:${JSON.stringify(casesToRun)}`;
+    const cached = getCachedResult(cacheKey);
+    if (cached) {
+      res.json(cached);
+      return;
+    }
+
+    const ip = getVisitorIp(req);
+    const usageCheck = checkAndIncrementUsage(ip);
+    if (!usageCheck.allowed) {
+      res.status(429).json({ error: "You have used today's free checks. Come back tomorrow." });
+      return;
+    }
+
     const results: EvalRunResult[] = [];
     for (const evalCase of casesToRun) {
       const runResult = await runAgent({
@@ -399,7 +522,9 @@ Rules:
       results.push(evaluateCase(evalCase, runResult));
     }
 
-    res.json({ model, results });
+    const resultData = { model, results };
+    setCachedResult(cacheKey, resultData);
+    res.json(resultData);
   });
 
   app.post('/api/agents/compare', async (req, res) => {
@@ -423,6 +548,20 @@ Rules:
       return;
     }
 
+    const cacheKey = `compare:${evalId}:${JSON.stringify(models)}`;
+    const cached = getCachedResult(cacheKey);
+    if (cached) {
+      res.json(cached);
+      return;
+    }
+
+    const ip = getVisitorIp(req);
+    const usageCheck = checkAndIncrementUsage(ip);
+    if (!usageCheck.allowed) {
+      res.status(429).json({ error: "You have used today's free checks. Come back tomorrow." });
+      return;
+    }
+
     const outcomes = await Promise.all(
       models.map(async (model) => {
         const runResult = await runAgent({
@@ -437,7 +576,9 @@ Rules:
       })
     );
 
-    res.json({ evalId: evalCase.id, outcomes });
+    const resultData = { evalId: evalCase.id, outcomes };
+    setCachedResult(cacheKey, resultData);
+    res.json(resultData);
   });
 
   // Code-enforced approval & publish gate (dry-run — never writes externally)
@@ -552,6 +693,21 @@ Rules:
     const existingContent = body.existing_content ?? null;
 
     let prior: Record<string, unknown> | null = isPlainObject(body.prior_result) ? body.prior_result : null;
+
+    const cacheKey = `turn:${userId}:${userRequest}:${targetDomain}:${model}:${JSON.stringify(prior)}`;
+    const cached = getCachedResult(cacheKey);
+    if (cached) {
+      res.json(cached);
+      return;
+    }
+
+    const ip = getVisitorIp(req);
+    const usageCheck = checkAndIncrementUsage(ip);
+    if (!usageCheck.allowed) {
+      res.status(429).json({ error: "You have used today's free checks. Come back tomorrow." });
+      return;
+    }
+
     const steps: Array<{ turn: number; agentId: string; input: Record<string, unknown>; result: unknown }> = [];
 
     for (let turnIdx = 1; turnIdx <= MAX_TURNS; turnIdx += 1) {
@@ -583,13 +739,15 @@ Rules:
       await writeAudit(userId, 'orchestrator', orch.decision, orchIn);
 
       if (orch.decision === 'clarify' || orch.decision === 'complete') {
-        res.json({
+        const resultData = {
           decision: orch.decision,
           summary: orch.summary,
           clarifying_questions: orch.clarifying_questions ?? [],
           prior_result: prior,
           steps,
-        });
+        };
+        setCachedResult(cacheKey, resultData);
+        res.json(resultData);
         return;
       }
 
@@ -627,19 +785,20 @@ Rules:
         prior = report as unknown as Record<string, unknown>;
 
         if (report.status === 'blocked') {
-          res.json({
+          const resultData = {
             decision: 'blocked',
             summary: report.summary,
             search_report: report,
             steps,
-          });
+          };
+          setCachedResult(cacheKey, resultData);
+          res.json(resultData);
           return;
         }
         continue;
       }
 
       if (orch.decision === 'dispatch_content_rectify') {
-        // CODE-LEVEL APPROVAL GATE: never dispatch content_rectify without findings
         const findings = prior && Array.isArray(prior.findings) ? prior.findings : [];
         if (!prior || findings.length === 0) {
           await writeAudit(userId, 'content_rectify', 'blocked_no_findings', { prior }, 'blocked');
@@ -682,7 +841,6 @@ Rules:
 
         for (const a of plan.actions) {
           if (a.action === 'no_op') continue;
-          // Force requires_approval regardless of what the model emitted
           const enforced: RectificationAction = { ...a, requires_approval: true };
           const actionId = crypto.randomUUID();
           await enqueueWrite(() => {
@@ -701,19 +859,23 @@ Rules:
           stored.push({ action_id: actionId, ...enforced });
         }
 
-        res.json({
+        const resultData = {
           decision: 'pending_approval',
           plan_id: planId,
           summary: plan.summary,
           actions: stored,
           search_report: prior,
           steps,
-        });
+        };
+        setCachedResult(cacheKey, resultData);
+        res.json(resultData);
         return;
       }
     }
 
-    res.json({ decision: 'blocked', summary: 'max turns exceeded', steps });
+    const fallbackResult = { decision: 'blocked', summary: 'max turns exceeded', steps };
+    setCachedResult(cacheKey, fallbackResult);
+    res.json(fallbackResult);
   });
 
   // Approval endpoint matching FastAPI /api/approve contract

@@ -13,6 +13,7 @@ import {
   Settings,
   Sparkles,
   Wrench,
+  Eye,
 } from 'lucide-react';
 import {
   AGENT_SPECS,
@@ -48,11 +49,13 @@ export function PipelineView({
   onSaveRun,
   onQueueActions,
   onOpenApprovals,
+  onOpenPreview,
 }: {
   runs: PipelineRun[];
   onSaveRun: (run: PipelineRun) => void;
   onQueueActions: (run: PipelineRun, plan: ContentRectifyOutput) => void;
   onOpenApprovals: () => void;
+  onOpenPreview?: (id: string) => void;
 }) {
   // Step navigation (1 to 5)
   const [step, setStep] = useState<number>(() => {
@@ -644,6 +647,17 @@ export function PipelineView({
                           </div>
                         </div>
                       )}
+
+                      <div className="pt-2 flex justify-end">
+                        <button
+                          type="button"
+                          onClick={() => onOpenPreview?.(`run_${activeRun.id}_${idx}`)}
+                          className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-xl bg-teal-50 dark:bg-teal-950/70 text-teal-800 dark:text-teal-300 border border-teal-200 dark:border-teal-800 hover:bg-teal-100 transition-colors"
+                        >
+                          <Eye className="w-3.5 h-3.5" />
+                          <span>Preview</span>
+                        </button>
+                      </div>
                     </div>
                   ))}
                 </div>

@@ -97,3 +97,15 @@ export async function apiVerifyPublish(params: {
   }
   throw new Error(text || `Verification request failed with status ${res.status}`);
 }
+
+export interface UsageInfo {
+  runsUsed: number;
+  runsLimit: number;
+  runsLeft: number;
+}
+
+export async function apiGetUsage(): Promise<UsageInfo> {
+  const res = await fetch('/api/usage');
+  return parseResponse<UsageInfo>(res);
+}
+

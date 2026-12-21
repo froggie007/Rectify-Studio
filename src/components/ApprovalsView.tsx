@@ -8,6 +8,7 @@ import {
   ExternalLink,
   ShieldCheck,
   Trash2,
+  Eye,
 } from 'lucide-react';
 import type { ApprovalRecord, ApprovalState } from '../../shared/specs.ts';
 import { SafeLink } from './JsonViewer.tsx';
@@ -18,12 +19,14 @@ export function ApprovalsView({
   onDeleteApproval,
   onLoadSample,
   onGoToPipeline,
+  onOpenPreview,
 }: {
   approvals: ApprovalRecord[];
   onUpdateApproval: (record: ApprovalRecord) => void;
   onDeleteApproval: (id: string) => void;
   onLoadSample: () => void;
   onGoToPipeline: () => void;
+  onOpenPreview?: (id: string) => void;
 }) {
   const [filter, setFilter] = useState<'all' | ApprovalState>('pending');
   const [copiedId, setCopiedId] = useState<string | null>(null);
@@ -305,6 +308,15 @@ export function ApprovalsView({
                   className="px-4 py-3 text-xs font-semibold rounded-xl border border-stone-300 dark:border-stone-700 text-stone-600 dark:text-stone-400 hover:bg-stone-50 dark:hover:bg-stone-800 transition-colors min-h-[48px]"
                 >
                   Needs changes
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => onOpenPreview?.(item.id)}
+                  className="inline-flex items-center gap-1.5 px-4 py-3 text-xs font-semibold rounded-xl border border-stone-300 dark:border-stone-700 text-stone-700 dark:text-stone-300 hover:bg-stone-50 dark:hover:bg-stone-800 transition-colors min-h-[48px]"
+                >
+                  <Eye className="w-4 h-4 text-teal-700 dark:text-teal-400" />
+                  <span>Preview</span>
                 </button>
               </div>
 

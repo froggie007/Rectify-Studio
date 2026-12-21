@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react';
 import { Volume2, X, Sun, Moon, Type, ShieldAlert, Zap } from 'lucide-react';
+import { apiGetUsage } from '../lib/api';
 
 export function SettingsModal({
   isOpen,
@@ -23,10 +24,13 @@ export function SettingsModal({
 
   useEffect(() => {
     if (isOpen) {
-      // Check remaining runs from localStorage or cache
-      const stored = localStorage.getItem('rectify_runs_today');
-      const count = stored ? parseInt(stored, 10) : 0;
-      setRunsLeft(Math.max(0, 10 - count));
+      apiGetUsage()
+        .then((data) => {
+          setRunsLeft(data.runsLeft);
+        })
+        .catch(() => {
+          setRunsLeft(10);
+        });
     }
   }, [isOpen]);
 
