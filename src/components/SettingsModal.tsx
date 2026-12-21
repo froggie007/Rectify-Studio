@@ -21,6 +21,7 @@ export function SettingsModal({
 }) {
   const [speaking, setSpeaking] = useState(false);
   const [runsLeft, setRunsLeft] = useState<number | null>(null);
+  const [savedMsg, setSavedMsg] = useState(false);
 
   useEffect(() => {
     if (isOpen) {
@@ -64,6 +65,14 @@ export function SettingsModal({
     setSpeaking(true);
   };
 
+  const handleDone = () => {
+    setSavedMsg(true);
+    setTimeout(() => {
+      setSavedMsg(false);
+      onClose();
+    }, 700);
+  };
+
   if (!isOpen) return null;
 
   return (
@@ -75,7 +84,7 @@ export function SettingsModal({
           aria-label="Close settings"
           className="absolute top-4 right-4 p-2 text-stone-400 hover:text-stone-700 dark:hover:text-stone-200 rounded-lg"
         >
-          <X className="w-5 h-5" />
+          <X className="w-5 h-5" aria-hidden="true" />
         </button>
 
         <div className="space-y-1">
@@ -87,10 +96,16 @@ export function SettingsModal({
           </p>
         </div>
 
+        {savedMsg && (
+          <div className="p-3 bg-teal-50 dark:bg-teal-950/80 border border-teal-200 dark:border-teal-800 text-teal-800 dark:text-teal-300 text-xs font-semibold rounded-xl text-center">
+            Saved! Settings updated.
+          </div>
+        )}
+
         {/* Runs left today badge */}
         <div className="p-4 rounded-xl bg-teal-50 dark:bg-teal-950/60 border border-teal-200 dark:border-teal-800 flex items-center justify-between text-xs">
           <div className="flex items-center gap-2 text-teal-900 dark:text-teal-200 font-semibold">
-            <Zap className="w-4 h-4 text-teal-700 dark:text-teal-400" />
+            <Zap className="w-4 h-4 text-teal-700 dark:text-teal-400" aria-hidden="true" />
             <span>Runs left today (Free tier):</span>
           </div>
           <span className="font-mono font-bold text-sm text-teal-800 dark:text-teal-300">
@@ -110,6 +125,7 @@ export function SettingsModal({
                   key={sz}
                   type="button"
                   onClick={() => setTextSize(sz)}
+                  aria-label={`Set text size to ${sz}`}
                   className={`px-3 py-2 text-xs font-bold rounded-xl border transition-all capitalize ${
                     textSize === sz
                       ? 'border-teal-700 bg-teal-50 dark:bg-teal-950/60 text-teal-800 dark:text-teal-300'
@@ -130,6 +146,7 @@ export function SettingsModal({
             <button
               type="button"
               onClick={() => setHighContrast(!highContrast)}
+              aria-label="Toggle high contrast mode"
               className={`w-full px-4 py-3 rounded-xl border font-semibold text-xs flex items-center justify-between transition-colors ${
                 highContrast
                   ? 'bg-stone-900 text-white border-stone-900 dark:bg-white dark:text-stone-900'
@@ -149,9 +166,10 @@ export function SettingsModal({
             <button
               type="button"
               onClick={handleReadAloud}
+              aria-label="Read this page aloud using speech synthesis"
               className="w-full inline-flex items-center justify-center gap-2 px-4 py-3 rounded-xl bg-teal-50 dark:bg-teal-950/60 text-teal-800 dark:text-teal-300 border border-teal-200 dark:border-teal-800 font-semibold text-xs transition-colors"
             >
-              <Volume2 className="w-4 h-4" />
+              <Volume2 className="w-4 h-4" aria-hidden="true" />
               <span>{speaking ? 'Stop reading page' : 'Read this page aloud'}</span>
             </button>
           </div>
@@ -174,7 +192,8 @@ export function SettingsModal({
         <div className="pt-4 flex justify-end">
           <button
             type="button"
-            onClick={onClose}
+            onClick={handleDone}
+            aria-label="Save settings and close"
             className="btn-accent text-xs px-6 py-2.5"
           >
             Done
