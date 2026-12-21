@@ -286,7 +286,7 @@ export default function App() {
             </div>
 
             <h1 className="font-display text-4xl sm:text-6xl font-bold tracking-tight text-stone-900 dark:text-stone-100 max-w-3xl mx-auto leading-tight">
-              Rectify Studio helps startups audit AI search visibility and generate recommended content to grow organic traffic.
+              Get recommended by AI search tools, without paying for expensive marketing software.
             </h1>
 
             <div className="pt-6 flex justify-center">
