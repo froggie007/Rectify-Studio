@@ -15,11 +15,14 @@ import {
 import { DEFAULT_MODEL } from '../../shared/specs.ts';
 import type { AiProvider, SearchProcessOutput } from '../../shared/specs.ts';
 import { apiEvaluateVisibility, apiRunAgent } from '../lib/api.ts';
+import type { VisibilityMentionReport } from '../lib/api.ts';
 import { makeId } from '../lib/storage.ts';
 
 export type BudgetChoice = 'Nothing' | 'Under $50' | '$50 to $500' | 'More than $500';
 
 export interface VisibilityCheckInput {
+  businessName?: string;
+  country?: string;
   whatSells: string;
   customers: string;
   website: string;
@@ -49,6 +52,7 @@ export interface VisibilityCheckRecord {
   areas: VisibilityAreaResult[];
   summary: string;
   provider?: AiProvider;
+  mentionReport?: VisibilityMentionReport;
 }
 
 const STORAGE_KEY = 'rectify_visibility_history';
@@ -74,6 +78,8 @@ export function VisibilityCheckView({
   onFixForMe: (request: string, domain: string) => void;
 }) {
   const [step, setStep] = useState<number>(1);
+  const [businessName, setBusinessName] = useState('');
+  const [country, setCountry] = useState('');
   const [whatSells, setWhatSells] = useState('');
   const [customers, setCustomers] = useState('');
   const [website, setWebsite] = useState('');
@@ -92,27 +98,65 @@ export function VisibilityCheckView({
     saveVisibilityHistory(history);
   }, [history]);
 
+  const parseCustomerQuestions = (raw: string, region: string): string[] => {
+    const cleanRegion = region.trim();
+    const regionLower = cleanRegion.toLowerCase();
+    return raw
+      .split(/\r?\n/)
+      .map((line) => line.replace(/^\s*\d+[\.\)]\s*/, '').replace(/^\s*[-*•]\s*/, '').trim())
+      .filter(Boolean)
+      .slice(0, 3)
+      .map((q) => {
+        if (cleanRegion && !q.toLowerCase().includes(regionLower)) {
+          return `${q} in ${cleanRegion}`;
+        }
+        return q;
+      });
+  };
+
   const handleFillExample = () => {
-    setWhatSells('TaskPulse: Simple Kanban project management software for remote startup teams');
+    setBusinessName('TaskPulse');
+    setCountry('Canada');
+    setWhatSells('Simple Kanban project management software for remote startup teams');
     setCustomers('Early-stage founders, product managers, and remote engineering leads');
     setWebsite('taskpulse.io');
-    setTopQuestions('1. How much does it cost? 2. Does it sync in real-time? 3. Is there a free tier?');
+    setTopQuestions(
+      'What is the best simple Kanban app for remote startups?\nHow much does lightweight project management software cost?\nWhich Kanban tools offer real-time team sync with a free tier?'
+    );
     setChannels('Product Hunt, Twitter/X, GitHub');
     setBudget('Under $50');
   };
 
   const handleRunCheck = async () => {
+    if (!businessName.trim()) {
+      setError('Please enter your business name.');
+      return;
+    }
     if (!whatSells.trim()) {
       setError('Please describe what your startup sells.');
       return;
     }
+
+    const questionQueries = parseCustomerQuestions(topQuestions, country);
+    const brandQuery = website.trim()
+      ? `${businessName.trim()} ${website.trim()}`
+      : businessName.trim();
+    const searchQueries =
+      questionQueries.length > 0
+        ? [...questionQueries, brandQuery]
+        : [
+            country.trim()
+              ? `best ${whatSells.trim()} in ${country.trim()}`
+              : `best ${whatSells.trim()}`,
+            brandQuery,
+          ];
 
     setStep(3); // Working on it
     setBusy(true);
     setBusyLabel('Searching AI search engines & evaluating visibility...');
     setError(null);
 
-    const query = `Analyze online visibility and AI search recommendations for ${whatSells}. Target website: ${website || 'none'}. Customers: ${customers}.`;
+    const query = `Test whether "${businessName.trim()}"${website.trim() ? ` (${website.trim()})` : ''} appears when customers ask these real questions${country.trim() ? ` in ${country.trim()}` : ''}: ${searchQueries.join(' | ')}. For each customer question, list which businesses or websites are recommended or cited in the findings.`;
     const runtimeInput = {
       handoff: {
         handoff_id: makeId('ho'),
@@ -121,12 +165,12 @@ export function VisibilityCheckView({
         task: query,
         context: {
           target_domain: website.trim() || null,
-          queries: [
-            `${whatSells} reviews pricing`,
-            website ? `site:${website}` : whatSells,
-            topQuestions ? topQuestions.slice(0, 60) : 'pricing features',
+          queries: searchQueries,
+          constraints: [
+            'recency 2026',
+            'startup budget',
+            'For each customer question, include which businesses or websites are recommended or cited, and note exact URLs and verbatim quotes.',
           ],
-          constraints: ['recency 2026', 'startup budget'],
         },
         expected_output: 'search_report',
         requires_approval: false,
@@ -147,8 +191,18 @@ export function VisibilityCheckView({
       setBusyLabel('Evaluating the 5 visibility areas...');
 
       // Rate findings with Puter first (when enabled/available), falling back to Gemini automatically.
+      const checkInput: VisibilityCheckInput = {
+        businessName: businessName.trim(),
+        country: country.trim(),
+        whatSells,
+        customers,
+        website,
+        topQuestions,
+        channels,
+        budget,
+      };
       const evalData = await apiEvaluateVisibility<VisibilityAreaResult>(
-        { whatSells, customers, website, topQuestions, channels, budget },
+        checkInput as unknown as Record<string, unknown>,
         findings
       );
       const areas: VisibilityAreaResult[] = Array.isArray(evalData.areas) ? evalData.areas : [];
@@ -160,11 +214,12 @@ export function VisibilityCheckView({
       const newRecord: VisibilityCheckRecord = {
         id: makeId('vis'),
         createdAt: new Date().toISOString(),
-        input: { whatSells, customers, website, topQuestions, channels, budget },
+        input: checkInput,
         overallScore,
         areas,
         summary: searchReport?.summary || 'Completed AI visibility audit.',
         provider: evalData.provider,
+        mentionReport: evalData.mentionReport,
       };
 
       setHistory((prev) => [newRecord, ...prev]);
@@ -263,6 +318,37 @@ export function VisibilityCheckView({
           </div>
 
           <div className="space-y-5">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div className="space-y-1.5">
+                <label htmlFor="vis-business-name" className="block text-xs font-semibold text-stone-700 dark:text-stone-300">
+                  Business name <span className="text-red-600">*</span>
+                </label>
+                <input
+                  id="vis-business-name"
+                  type="text"
+                  required
+                  value={businessName}
+                  onChange={(e) => setBusinessName(e.target.value)}
+                  placeholder="e.g. TaskPulse"
+                  className="w-full px-4 py-3 text-base rounded-xl border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-800 text-stone-900 dark:text-stone-100 focus:outline-none focus:border-teal-700"
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <label htmlFor="vis-country" className="block text-xs font-semibold text-stone-700 dark:text-stone-300">
+                  Country or region you sell in
+                </label>
+                <input
+                  id="vis-country"
+                  type="text"
+                  value={country}
+                  onChange={(e) => setCountry(e.target.value)}
+                  placeholder="e.g. Canada"
+                  className="w-full px-4 py-3 text-base rounded-xl border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-800 text-stone-900 dark:text-stone-100 focus:outline-none focus:border-teal-700"
+                />
+              </div>
+            </div>
+
             <div className="space-y-1.5">
               <label htmlFor="vis-sells" className="block text-xs font-semibold text-stone-700 dark:text-stone-300">
                 1. What does your startup sell?
@@ -307,14 +393,14 @@ export function VisibilityCheckView({
 
             <div className="space-y-1.5">
               <label htmlFor="vis-questions" className="block text-xs font-semibold text-stone-700 dark:text-stone-300">
-                4. What are the 3 questions customers most often ask?
+                4. What questions do customers ask? (one per line, up to 3)
               </label>
               <textarea
                 id="vis-questions"
-                rows={2}
+                rows={3}
                 value={topQuestions}
                 onChange={(e) => setTopQuestions(e.target.value)}
-                placeholder="e.g. 1. How much does it cost? 2. Does it sync in real-time?"
+                placeholder={'where can I buy nano silver\nbest nano silver brand in Canada\nis nano silver safe for skin care'}
                 className="w-full px-4 py-3 text-sm rounded-xl border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-800 text-stone-900 dark:text-stone-100 focus:outline-none focus:border-teal-700 resize-y"
               />
             </div>
@@ -455,6 +541,55 @@ export function VisibilityCheckView({
               Note: This result is an estimate based on public search results, not a full inspection of the website.
             </p>
           </div>
+
+          {/* Customer Question Results Table */}
+          {activeRecord.mentionReport && activeRecord.mentionReport.questionResults.length > 0 && (
+            <div className="card-rounded p-6 bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 space-y-3">
+              <h2 className="font-display font-bold text-stone-900 dark:text-stone-100 text-lg">
+                Customer Question Results
+              </h2>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs sm:text-sm border-collapse">
+                  <thead>
+                    <tr className="border-b border-stone-200 dark:border-stone-700 text-stone-600 dark:text-stone-400">
+                      <th className="py-2 pr-4 font-semibold">Customer question</th>
+                      <th className="py-2 px-4 font-semibold whitespace-nowrap">Result</th>
+                      <th className="py-2 pl-4 font-semibold">Recommended instead</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-stone-100 dark:divide-stone-800">
+                    {activeRecord.mentionReport.questionResults.map((qr, idx) => (
+                      <tr key={idx}>
+                        <td className="py-3 pr-4 text-stone-900 dark:text-stone-100 align-top">
+                          {qr.question}
+                        </td>
+                        <td className="py-3 px-4 align-top whitespace-nowrap">
+                          <span
+                            className={`inline-block font-semibold ${
+                              qr.appeared
+                                ? 'text-green-700 dark:text-green-400'
+                                : 'text-red-700 dark:text-red-400'
+                            }`}
+                          >
+                            {qr.appeared ? 'You appear' : 'You do not appear'}
+                          </span>
+                        </td>
+                        <td className="py-3 pl-4 text-stone-700 dark:text-stone-300 align-top">
+                          <span className="font-medium text-stone-500 dark:text-stone-400">Recommended instead: </span>
+                          {qr.recommendedInstead.length > 0
+                            ? qr.recommendedInstead.join(', ')
+                            : 'None noted'}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              <p className="text-xs text-stone-500 dark:text-stone-400 italic">
+                Based on Gemini with Google Search. Google's own AI answers may differ.
+              </p>
+            </div>
+          )}
 
           {/* 5 Area Results Scorecard */}
           <div className="space-y-4">

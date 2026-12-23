@@ -212,7 +212,190 @@ async function startServer(): Promise<void> {
     required: ['areas'],
   };
 
-  function buildVisibilityPrompt(input: Record<string, unknown>, findings: unknown[]) {
+  const STOPWORDS = new Set([
+    'the', 'and', 'for', 'are', 'but', 'not', 'you', 'all', 'can', 'her', 'was',
+    'one', 'our', 'out', 'has', 'had', 'his', 'how', 'man', 'new', 'now', 'old',
+    'see', 'way', 'who', 'did', 'get', 'let', 'put', 'say', 'she', 'too', 'use',
+    'what', 'when', 'where', 'which', 'while', 'with', 'from', 'your', 'that',
+    'this', 'they', 'them', 'then', 'than', 'have', 'does', 'will', 'would',
+    'could', 'should', 'about', 'there', 'their', 'into', 'some', 'more', 'most',
+    'best', 'good', 'need', 'find', 'near',
+  ]);
+
+  function normalizeWebsiteDomain(value: unknown): string {
+    if (typeof value !== 'string') return '';
+    const trimmed = value.trim().toLowerCase();
+    if (!trimmed) return '';
+    try {
+      const withProto = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+      const u = new URL(withProto);
+      return u.hostname.toLowerCase().replace(/^www\./, '');
+    } catch {
+      return trimmed.replace(/^https?:\/\//i, '').replace(/^www\./, '').split('/')[0].split('?')[0].trim();
+    }
+  }
+
+  function extractHostDomain(urlStr: string): string {
+    try {
+      const u = new URL(urlStr);
+      return u.hostname.toLowerCase().replace(/^www\./, '');
+    } catch {
+      return '';
+    }
+  }
+
+  function parseVisibilityQuestions(rawQuestions: unknown, country: unknown): string[] {
+    if (typeof rawQuestions !== 'string') return [];
+    const countryStr = typeof country === 'string' ? country.trim() : '';
+    const countryLower = countryStr.toLowerCase();
+    return rawQuestions
+      .split(/\r?\n/)
+      .map((line) => line.replace(/^\s*\d+[\.\)]\s*/, '').replace(/^\s*[-*•]\s*/, '').trim())
+      .filter(Boolean)
+      .slice(0, 3)
+      .map((q) => {
+        if (countryStr && !q.toLowerCase().includes(countryLower)) {
+          return `${q} in ${countryStr}`;
+        }
+        return q;
+      });
+  }
+
+  function tokenizeQuestion(text: string): string[] {
+    return Array.from(
+      new Set(
+        text
+          .toLowerCase()
+          .replace(/[^a-z0-9\s]/g, ' ')
+          .split(/\s+/)
+          .filter((w) => w.length >= 3 && !STOPWORDS.has(w))
+      )
+    );
+  }
+
+  interface VisibilityMentionReport {
+    mentioned: boolean;
+    mentionCount: number;
+    mentionedUrls: string[];
+    ownSiteOnly: boolean;
+    totalFindings: number;
+    competitorsRecommended: string[];
+    questionResults: Array<{
+      question: string;
+      appeared: boolean;
+      hasCitedSource: boolean;
+      recommendedInstead: string[];
+    }>;
+    area1Status: 'green' | 'yellow' | 'red' | 'not_enough_info';
+  }
+
+  function analyzeVisibilityMentions(
+    input: Record<string, unknown>,
+    findings: unknown[]
+  ): VisibilityMentionReport {
+    const businessName = typeof input.businessName === 'string' ? input.businessName.trim() : '';
+    const businessNameLower = businessName.toLowerCase();
+    const ownDomain = normalizeWebsiteDomain(input.website);
+    const questions = parseVisibilityQuestions(input.topQuestions, input.country);
+
+    const safeFindings = Array.isArray(findings) ? findings.slice(0, 50) : [];
+    const analyzed = safeFindings
+      .filter(isPlainObject)
+      .map((f) => {
+        const rawUrl = String(f.source_url ?? f.url ?? '').trim();
+        const hasSafeUrl = isSafeHttpUrl(rawUrl);
+        const url = hasSafeUrl ? rawUrl : '';
+        const host = hasSafeUrl ? extractHostDomain(rawUrl) : '';
+        const title = String(f.title ?? '');
+        const quote = String(f.quote ?? '');
+        const claim = String(f.claim ?? '');
+        const haystack = `${rawUrl}\n${title}\n${quote}\n${claim}`.toLowerCase();
+
+        const isOwnSiteUrl = Boolean(
+          ownDomain && host && (host === ownDomain || host.endsWith(`.${ownDomain}`))
+        );
+        const matchesName = Boolean(businessNameLower.length >= 2 && haystack.includes(businessNameLower));
+        const matchesDomain = Boolean(
+          ownDomain && ownDomain.length >= 3 && (isOwnSiteUrl || haystack.includes(ownDomain))
+        );
+        const mentionsBusiness = matchesName || matchesDomain;
+
+        return { url, host, hasSafeUrl, haystack, isOwnSiteUrl, mentionsBusiness };
+      });
+
+    const totalFindings = analyzed.length;
+    const mentionItems = analyzed.filter((item) => item.mentionsBusiness);
+    const mentionCount = mentionItems.length;
+    const mentioned = mentionCount > 0;
+    const mentionedUrls = Array.from(new Set(mentionItems.map((m) => m.url).filter(Boolean))).slice(0, 12);
+    const ownSiteOnly = mentioned && mentionItems.every((m) => m.isOwnSiteUrl);
+
+    const competitorsRecommended = Array.from(
+      new Set(
+        analyzed
+          .filter((item) => item.hasSafeUrl && item.host && !item.isOwnSiteUrl && !item.mentionsBusiness)
+          .map((item) => item.host)
+      )
+    ).slice(0, 10);
+
+    const questionResults = questions.map((question) => {
+      const tokens = tokenizeQuestion(question);
+      const scored = analyzed.map((item) => {
+        let score = 0;
+        for (const t of tokens) {
+          if (item.haystack.includes(t)) score += 1;
+        }
+        return { item, score };
+      });
+      const minStrong = tokens.length >= 2 ? 2 : 1;
+      const strongMatches = scored.filter((s) => s.score >= minStrong).map((s) => s.item);
+      const matched = strongMatches.length > 0
+        ? strongMatches
+        : scored.filter((s) => s.score >= 1).map((s) => s.item);
+
+      const appeared = matched.some((m) => m.mentionsBusiness);
+      const hasCitedSource = matched.some((m) => m.mentionsBusiness && m.hasSafeUrl && !m.isOwnSiteUrl);
+      const recommendedInstead = Array.from(
+        new Set(
+          matched
+            .filter((m) => m.hasSafeUrl && m.host && !m.isOwnSiteUrl && !m.mentionsBusiness)
+            .map((m) => m.host)
+        )
+      ).slice(0, 6);
+
+      return { question, appeared, hasCitedSource, recommendedInstead };
+    });
+
+    const questionsAppearedWithSource = questionResults.filter((q) => q.appeared && q.hasCitedSource).length;
+
+    let area1Status: 'green' | 'yellow' | 'red' | 'not_enough_info';
+    if (totalFindings === 0) {
+      area1Status = 'not_enough_info';
+    } else if (questionsAppearedWithSource >= 2 && !ownSiteOnly) {
+      area1Status = 'green';
+    } else if (mentioned) {
+      area1Status = 'yellow';
+    } else {
+      area1Status = 'red';
+    }
+
+    return {
+      mentioned,
+      mentionCount,
+      mentionedUrls,
+      ownSiteOnly,
+      totalFindings,
+      competitorsRecommended,
+      questionResults,
+      area1Status,
+    };
+  }
+
+  function buildVisibilityPrompt(
+    input: Record<string, unknown>,
+    findings: unknown[],
+    mentionReport: VisibilityMentionReport
+  ) {
     const systemInstruction = `You are an expert AI search visibility auditor for small businesses.
 
 Evaluate the business across these 5 specific areas:
@@ -224,11 +407,12 @@ Evaluate the business across these 5 specific areas:
 
 Rules:
 1. For each area, assign a status: "green", "yellow", "red", or "not_enough_info".
-2. If evidence is thin or missing, status must be "not_enough_info".
-3. Never assign "green" without at least one cited source URL from the findings.
-4. Give a one-sentence reason that quotes or points to a specific finding/source.
-5. Provide 1 to 3 budget-aware, free-first next steps per area (tiered as "Free", "Low cost", or "Paid" with estimated time like "15 minutes"). Only suggest paid steps if budget allows ("Under $50", "$50 to $500", "More than $500").
-6. Return ONLY strict JSON in this exact structure:
+2. Area 1 (AI assistant & search engine mentions) MUST use the exact server-computed status "${mentionReport.area1Status}" and explain it using the provided deterministic mention_facts (green = mentioned in answers to at least 2 questions with a cited source; yellow = mentioned once or only on its own website; red = searched properly and not mentioned; not_enough_info = only if search returned no findings).
+3. If evidence is thin or missing for areas 2-5, status must be "not_enough_info".
+4. Never assign "green" without at least one cited source URL from the findings.
+5. Give a one-sentence reason that quotes or points to a specific finding/source (or the mention_facts for Area 1).
+6. Provide 1 to 3 budget-aware, free-first next steps per area (tiered as "Free", "Low cost", or "Paid" with estimated time like "15 minutes"). Only suggest paid steps if budget allows ("Under $50", "$50 to $500", "More than $500").
+7. Return ONLY strict JSON in this exact structure:
 {
   "areas": [
     {
@@ -241,11 +425,11 @@ Rules:
     }
   ]
 }`;
-    const userMessage = `User business input: ${JSON.stringify(input)}\nSearch agent findings: ${JSON.stringify(findings)}`;
+    const userMessage = `User business input: ${JSON.stringify(input)}\nDeterministic mention_facts (computed in server code): ${JSON.stringify(mentionReport)}\nSearch agent findings: ${JSON.stringify(findings)}`;
     return { systemInstruction, userMessage, schema: VISIBILITY_EVAL_SCHEMA };
   }
 
-  function sanitizeVisibilityAreas(rawText: string) {
+  function sanitizeVisibilityAreas(rawText: string, mentionReport?: VisibilityMentionReport) {
     let parsed: any = {};
     try {
       const cleaned = rawText
@@ -258,7 +442,7 @@ Rules:
     }
 
     const validAreas = Array.isArray(parsed?.areas) ? parsed.areas.slice(0, 5) : [];
-    return validAreas.map((a: any, index: number) => {
+    const sanitized = validAreas.map((a: any, index: number) => {
       const id = typeof a?.id === 'number' ? a.id : index + 1;
       const title = typeof a?.title === 'string' ? a.title : `Area ${id}`;
       let status = ['green', 'yellow', 'red', 'not_enough_info'].includes(a?.status) ? a.status : 'not_enough_info';
@@ -270,6 +454,10 @@ Rules:
 
       if (status === 'green' && sources.length === 0) {
         status = 'yellow';
+      }
+
+      if (id === 1 && mentionReport) {
+        status = mentionReport.area1Status;
       }
 
       const reason = typeof a?.reason === 'string' && a.reason.trim()
@@ -286,6 +474,25 @@ Rules:
 
       return { id, title, status, reason, nextSteps, sources };
     });
+
+    if (mentionReport && !sanitized.some((a: { id: number }) => a.id === 1)) {
+      const fallbackReason =
+        mentionReport.totalFindings === 0
+          ? 'The search returned no findings, so there is not enough information yet.'
+          : mentionReport.mentioned
+            ? `The business appeared in ${mentionReport.mentionCount} finding(s)${mentionReport.ownSiteOnly ? ', only on its own website' : ''}.`
+            : 'The business did not appear in the search findings for the tested customer questions.';
+      sanitized.unshift({
+        id: 1,
+        title: 'AI assistant & search engine mentions',
+        status: mentionReport.area1Status,
+        reason: fallbackReason,
+        nextSteps: [{ text: 'Publish clear answers to your top customer questions', tier: 'Free', time: '30 minutes' }],
+        sources: mentionReport.mentionedUrls.slice(0, 3).map((url) => ({ url, claim: 'Mentioned business or website' })),
+      });
+    }
+
+    return sanitized.slice(0, 5);
   }
 
   // -------------------------------------------------------------------------
@@ -410,7 +617,8 @@ Rules:
     }
     const input = isPlainObject(body.input) ? body.input : {};
     const findings = Array.isArray(body.findings) ? body.findings : [];
-    res.json(buildVisibilityPrompt(input, findings));
+    const mentionReport = analyzeVisibilityMentions(input, findings);
+    res.json({ ...buildVisibilityPrompt(input, findings, mentionReport), mentionReport });
   });
 
   app.post('/api/visibility/validate', (req, res) => {
@@ -428,8 +636,11 @@ Rules:
       res.status(400).json({ error: 'The response was too large to check. Please try again.' });
       return;
     }
-    const areas = sanitizeVisibilityAreas(body.rawText);
-    res.json({ areas, provider: 'puter' });
+    const input = isPlainObject(body.input) ? body.input : {};
+    const findings = Array.isArray(body.findings) ? body.findings : [];
+    const mentionReport = analyzeVisibilityMentions(input, findings);
+    const areas = sanitizeVisibilityAreas(body.rawText, mentionReport);
+    res.json({ areas, provider: 'puter', mentionReport });
   });
 
   app.post('/api/visibility/evaluate', async (req, res) => {
@@ -441,6 +652,7 @@ Rules:
 
     const input = isPlainObject(body.input) ? body.input : {};
     const findings = Array.isArray(body.findings) ? body.findings : [];
+    const mentionReport = analyzeVisibilityMentions(input, findings);
 
     const cacheKey = `vis_eval:${JSON.stringify(input)}:${JSON.stringify(findings)}`;
     const cached = getCachedResult(cacheKey);
@@ -463,7 +675,7 @@ Rules:
       }
 
       const ai = new GoogleGenAI({ apiKey });
-      const { systemInstruction, userMessage } = buildVisibilityPrompt(input, findings);
+      const { systemInstruction, userMessage } = buildVisibilityPrompt(input, findings, mentionReport);
       const prompt = `${systemInstruction}\n\n${userMessage}`;
 
       const response = await ai.models.generateContent({
@@ -475,9 +687,9 @@ Rules:
       });
 
       const rawText = response.text || '{}';
-      const sanitizedAreas = sanitizeVisibilityAreas(rawText);
+      const sanitizedAreas = sanitizeVisibilityAreas(rawText, mentionReport);
 
-      const resultData = { areas: sanitizedAreas, provider: 'gemini' };
+      const resultData = { areas: sanitizedAreas, provider: 'gemini', mentionReport };
       setCachedResult(cacheKey, resultData);
       res.json(resultData);
     } catch (err) {

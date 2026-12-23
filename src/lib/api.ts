@@ -150,10 +150,26 @@ export async function apiRunAgent<T = unknown>(params: {
   return { ...result, provider: result.provider ?? 'gemini' };
 }
 
+export interface VisibilityMentionReport {
+  mentioned: boolean;
+  mentionCount: number;
+  mentionedUrls: string[];
+  ownSiteOnly: boolean;
+  totalFindings: number;
+  competitorsRecommended: string[];
+  questionResults: Array<{
+    question: string;
+    appeared: boolean;
+    hasCitedSource: boolean;
+    recommendedInstead: string[];
+  }>;
+  area1Status: 'green' | 'yellow' | 'red' | 'not_enough_info';
+}
+
 export async function apiEvaluateVisibility<T = unknown>(
   input: Record<string, unknown>,
   findings: unknown[]
-): Promise<{ areas: T[]; provider: AiProvider }> {
+): Promise<{ areas: T[]; provider: AiProvider; mentionReport?: VisibilityMentionReport }> {
   if (loadAiProvider() === 'puter' && isPuterAvailable()) {
     const signedIn = await ensurePuterSignedIn();
     if (signedIn) {
@@ -176,12 +192,19 @@ export async function apiEvaluateVisibility<T = unknown>(
             const valRes = await fetch('/api/visibility/validate', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ rawText }),
+              body: JSON.stringify({ rawText, input, findings }),
             });
             if (valRes.ok) {
-              const validated = (await valRes.json()) as { areas?: T[] };
+              const validated = (await valRes.json()) as {
+                areas?: T[];
+                mentionReport?: VisibilityMentionReport;
+              };
               if (Array.isArray(validated.areas) && validated.areas.length > 0) {
-                return { areas: validated.areas, provider: 'puter' };
+                return {
+                  areas: validated.areas,
+                  provider: 'puter',
+                  mentionReport: validated.mentionReport,
+                };
               }
             }
           }
@@ -197,10 +220,15 @@ export async function apiEvaluateVisibility<T = unknown>(
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ input, findings }),
   });
-  const evalData = await parseResponse<{ areas?: T[]; provider?: AiProvider }>(evalRes);
+  const evalData = await parseResponse<{
+    areas?: T[];
+    provider?: AiProvider;
+    mentionReport?: VisibilityMentionReport;
+  }>(evalRes);
   return {
     areas: Array.isArray(evalData.areas) ? evalData.areas : [],
     provider: evalData.provider ?? 'gemini',
+    mentionReport: evalData.mentionReport,
   };
 }
 
