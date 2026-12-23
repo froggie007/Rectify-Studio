@@ -283,6 +283,7 @@ async function startServer(): Promise<void> {
     questionResults: Array<{
       question: string;
       appeared: boolean;
+      outcome: 'appeared' | 'own_site_only' | 'not_found';
       hasCitedSource: boolean;
       recommendedInstead: string[];
     }>;
@@ -295,8 +296,14 @@ async function startServer(): Promise<void> {
   ): VisibilityMentionReport {
     const businessName = typeof input.businessName === 'string' ? input.businessName.trim() : '';
     const businessNameLower = businessName.toLowerCase();
+    const countryStr = typeof input.country === 'string' ? input.country.trim() : '';
     const ownDomain = normalizeWebsiteDomain(input.website);
     const questions = parseVisibilityQuestions(input.topQuestions, input.country);
+
+    const excludedWords = new Set<string>([
+      ...tokenizeQuestion(businessName),
+      ...tokenizeQuestion(countryStr),
+    ]);
 
     const safeFindings = Array.isArray(findings) ? findings.slice(0, 50) : [];
     const analyzed = safeFindings
@@ -339,22 +346,38 @@ async function startServer(): Promise<void> {
     ).slice(0, 10);
 
     const questionResults = questions.map((question) => {
-      const tokens = tokenizeQuestion(question);
-      const scored = analyzed.map((item) => {
+      const baseTokens = tokenizeQuestion(question);
+      const filteredTokens = baseTokens.filter((t) => !excludedWords.has(t));
+      const keyTokens = filteredTokens.length > 0 ? filteredTokens : baseTokens;
+      const requiredMatches =
+        keyTokens.length === 0
+          ? Infinity
+          : keyTokens.length >= 3
+            ? Math.max(2, Math.ceil(keyTokens.length / 2))
+            : Math.ceil(keyTokens.length / 2);
+
+      const matched = analyzed.filter((item) => {
         let score = 0;
-        for (const t of tokens) {
+        for (const t of keyTokens) {
           if (item.haystack.includes(t)) score += 1;
         }
-        return { item, score };
+        return score >= requiredMatches;
       });
-      const minStrong = tokens.length >= 2 ? 2 : 1;
-      const strongMatches = scored.filter((s) => s.score >= minStrong).map((s) => s.item);
-      const matched = strongMatches.length > 0
-        ? strongMatches
-        : scored.filter((s) => s.score >= 1).map((s) => s.item);
 
-      const appeared = matched.some((m) => m.mentionsBusiness);
+      const hasExternalMention = matched.some((m) => m.mentionsBusiness && !m.isOwnSiteUrl);
+      const hasOwnSiteMention = matched.some((m) => m.mentionsBusiness && m.isOwnSiteUrl);
       const hasCitedSource = matched.some((m) => m.mentionsBusiness && m.hasSafeUrl && !m.isOwnSiteUrl);
+
+      let outcome: 'appeared' | 'own_site_only' | 'not_found';
+      if (hasExternalMention) {
+        outcome = 'appeared';
+      } else if (hasOwnSiteMention) {
+        outcome = 'own_site_only';
+      } else {
+        outcome = 'not_found';
+      }
+
+      const appeared = outcome === 'appeared';
       const recommendedInstead = Array.from(
         new Set(
           matched
@@ -363,15 +386,22 @@ async function startServer(): Promise<void> {
         )
       ).slice(0, 6);
 
-      return { question, appeared, hasCitedSource, recommendedInstead };
+      return { question, appeared, outcome, hasCitedSource, recommendedInstead };
     });
 
-    const questionsAppearedWithSource = questionResults.filter((q) => q.appeared && q.hasCitedSource).length;
+    const enteredCount = questionResults.length;
+    const questionsAppearedWithSource = questionResults.filter(
+      (q) => q.outcome === 'appeared' && q.hasCitedSource
+    ).length;
 
     let area1Status: 'green' | 'yellow' | 'red' | 'not_enough_info';
     if (totalFindings === 0) {
       area1Status = 'not_enough_info';
-    } else if (questionsAppearedWithSource >= 2 && !ownSiteOnly) {
+    } else if (
+      enteredCount > 0 &&
+      ((enteredCount < 2 && questionsAppearedWithSource === enteredCount) ||
+        (enteredCount >= 2 && questionsAppearedWithSource >= 2))
+    ) {
       area1Status = 'green';
     } else if (mentioned) {
       area1Status = 'yellow';
@@ -407,7 +437,7 @@ Evaluate the business across these 5 specific areas:
 
 Rules:
 1. For each area, assign a status: "green", "yellow", "red", or "not_enough_info".
-2. Area 1 (AI assistant & search engine mentions) MUST use the exact server-computed status "${mentionReport.area1Status}" and explain it using the provided deterministic mention_facts (green = mentioned in answers to at least 2 questions with a cited source; yellow = mentioned once or only on its own website; red = searched properly and not mentioned; not_enough_info = only if search returned no findings).
+2. Area 1 (AI assistant & search engine mentions) MUST use the exact server-computed status "${mentionReport.area1Status}" and explain it using the provided deterministic mention_facts, including the three-way outcome per question ("appeared" = You appear on an outside website, "own_site_only" = Only on your own website, "not_found" = You do not appear). Green means the business appears on a non-own website with a cited source in every entered question if fewer than 2 questions were entered, or in at least 2 questions if 2 or 3 were entered; yellow means mentioned in some questions or only on its own website; red means searched with findings but appears nowhere; not_enough_info means the search returned no findings.
 3. If evidence is thin or missing for areas 2-5, status must be "not_enough_info".
 4. Never assign "green" without at least one cited source URL from the findings.
 5. Give a one-sentence reason that quotes or points to a specific finding/source (or the mention_facts for Area 1).

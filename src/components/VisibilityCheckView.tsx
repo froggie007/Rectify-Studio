@@ -558,30 +558,40 @@ export function VisibilityCheckView({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-stone-100 dark:divide-stone-800">
-                    {activeRecord.mentionReport.questionResults.map((qr, idx) => (
-                      <tr key={idx}>
-                        <td className="py-3 pr-4 text-stone-900 dark:text-stone-100 align-top">
-                          {qr.question}
-                        </td>
-                        <td className="py-3 px-4 align-top whitespace-nowrap">
-                          <span
-                            className={`inline-block font-semibold ${
-                              qr.appeared
-                                ? 'text-green-700 dark:text-green-400'
-                                : 'text-red-700 dark:text-red-400'
-                            }`}
-                          >
-                            {qr.appeared ? 'You appear' : 'You do not appear'}
-                          </span>
-                        </td>
-                        <td className="py-3 pl-4 text-stone-700 dark:text-stone-300 align-top">
-                          <span className="font-medium text-stone-500 dark:text-stone-400">Recommended instead: </span>
-                          {qr.recommendedInstead.length > 0
-                            ? qr.recommendedInstead.join(', ')
-                            : 'None noted'}
-                        </td>
-                      </tr>
-                    ))}
+                    {activeRecord.mentionReport.questionResults.map((qr, idx) => {
+                      const outcome = qr.outcome ?? (qr.appeared ? 'appeared' : 'not_found');
+                      const statusLabel =
+                        outcome === 'appeared'
+                          ? 'You appear'
+                          : outcome === 'own_site_only'
+                            ? 'Only on your own website'
+                            : 'You do not appear';
+                      const statusColor =
+                        outcome === 'appeared'
+                          ? 'text-green-700 dark:text-green-400'
+                          : outcome === 'own_site_only'
+                            ? 'text-amber-700 dark:text-amber-400'
+                            : 'text-red-700 dark:text-red-400';
+
+                      return (
+                        <tr key={idx}>
+                          <td className="py-3 pr-4 text-stone-900 dark:text-stone-100 align-top">
+                            {qr.question}
+                          </td>
+                          <td className="py-3 px-4 align-top whitespace-nowrap">
+                            <span className={`inline-block font-semibold ${statusColor}`}>
+                              {statusLabel}
+                            </span>
+                          </td>
+                          <td className="py-3 pl-4 text-stone-700 dark:text-stone-300 align-top">
+                            <span className="font-medium text-stone-500 dark:text-stone-400">Recommended instead: </span>
+                            {qr.recommendedInstead.length > 0
+                              ? qr.recommendedInstead.join(', ')
+                              : 'None noted'}
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>

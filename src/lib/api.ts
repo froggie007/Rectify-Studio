@@ -160,6 +160,7 @@ export interface VisibilityMentionReport {
   questionResults: Array<{
     question: string;
     appeared: boolean;
+    outcome?: 'appeared' | 'own_site_only' | 'not_found';
     hasCitedSource: boolean;
     recommendedInstead: string[];
   }>;
