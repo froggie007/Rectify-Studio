@@ -418,7 +418,17 @@ export default function App() {
               aria-label={item.label}
             >
               <Icon className="w-5 h-5" aria-hidden="true" />
-              <span className="truncate max-w-[64px]">{item.label}</span>
+              <span className="truncate max-w-[64px]">
+                {item.id === 'pipeline'
+                  ? 'Create'
+                  : item.id === 'visibility'
+                  ? 'Visibility'
+                  : item.id === 'approvals'
+                  ? 'Review'
+                  : item.id === 'preview'
+                  ? 'Preview'
+                  : item.label}
+              </span>
               {item.id === 'approvals' && pendingApprovals > 0 && (
                 <span className="absolute top-0.5 right-2 w-4 h-4 text-[10px] font-mono font-bold bg-amber-500 text-white rounded-full flex items-center justify-center">
                   {pendingApprovals}
@@ -427,17 +437,6 @@ export default function App() {
             </button>
           );
         })}
-        <button
-          type="button"
-          onClick={() => setView('visibility')}
-          className={`flex flex-col items-center gap-1 px-2 py-1 text-[11px] font-medium rounded-xl transition-colors ${
-            view === 'visibility' ? 'text-teal-700 dark:text-teal-400 font-bold' : 'text-stone-500 dark:text-stone-400'
-          }`}
-          aria-label="AI Visibility Check"
-        >
-          <TrendingUp className="w-5 h-5" aria-hidden="true" />
-          <span>Visibility</span>
-        </button>
       </div>
 
       <OfflineIndicator />
