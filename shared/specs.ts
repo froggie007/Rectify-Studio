@@ -2,6 +2,7 @@ export type AgentId = 'orchestrator' | 'search_process' | 'content_rectify';
 export type CredentialMode = 'server_key' | 'byok' | 'none';
 export type ThinkingLevel = 'minimal' | 'low' | 'medium' | 'high';
 export type ToolMode = 'live' | 'fixture';
+export type AiProvider = 'puter' | 'gemini';
 
 export type ModelId = 'gemini-helium' | 'gemini-3.5-flash-lite' | 'gemini-4-hydrogen';
 
@@ -430,6 +431,7 @@ export interface AgentRunResult<T = unknown> {
   toolTrace: ToolCallTrace[];
   schemaMode: 'constrained' | 'json_only';
   temperatureApplied: number | null;
+  provider?: AiProvider;
   error?: string;
 }
 

@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import {
   DEFAULT_MODEL,
   isAgentId,
+  isSafeHttpUrl,
   isSupportedModel,
 } from './shared/specs.ts';
 import type {
@@ -24,7 +25,7 @@ import type {
 import { verifyPublishGate } from './shared/validator.ts';
 import { BUILT_IN_EVALS, evaluateCase } from './shared/evals.ts';
 import type { EvalCase, EvalRunResult } from './shared/evals.ts';
-import { runAgent } from './server/gemini.ts';
+import { buildAgentPrompt, runAgent, validateAgentRawOutput } from './server/gemini.ts';
 import { GoogleGenAI } from '@google/genai';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -142,6 +143,151 @@ async function startServer(): Promise<void> {
     cacheStore.set(key, { timestamp: Date.now(), data });
   }
 
+  const VALIDATE_HOURLY_LIMIT = 60;
+  const VALIDATE_WINDOW_MS = 60 * 60 * 1000;
+  const MAX_VALIDATE_TEXT_CHARS = 200_000;
+  const validateRateStore = new Map<string, { windowStart: number; count: number }>();
+
+  function checkValidateHourlyLimit(ip: string): boolean {
+    const now = Date.now();
+    if (validateRateStore.size > 500) {
+      for (const [k, v] of validateRateStore.entries()) {
+        if (now - v.windowStart >= VALIDATE_WINDOW_MS) {
+          validateRateStore.delete(k);
+        }
+      }
+    }
+    let record = validateRateStore.get(ip);
+    if (!record || now - record.windowStart >= VALIDATE_WINDOW_MS) {
+      record = { windowStart: now, count: 0 };
+      validateRateStore.set(ip, record);
+    }
+    if (record.count >= VALIDATE_HOURLY_LIMIT) {
+      return false;
+    }
+    record.count += 1;
+    return true;
+  }
+
+  const VISIBILITY_EVAL_SCHEMA = {
+    type: 'object',
+    properties: {
+      areas: {
+        type: 'array',
+        items: {
+          type: 'object',
+          properties: {
+            id: { type: 'number' },
+            title: { type: 'string' },
+            status: { type: 'string', enum: ['green', 'yellow', 'red', 'not_enough_info'] },
+            reason: { type: 'string' },
+            nextSteps: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  text: { type: 'string' },
+                  tier: { type: 'string', enum: ['Free', 'Low cost', 'Paid'] },
+                  time: { type: 'string' },
+                },
+                required: ['text', 'tier', 'time'],
+              },
+            },
+            sources: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  url: { type: 'string' },
+                  claim: { type: 'string' },
+                },
+                required: ['url', 'claim'],
+              },
+            },
+          },
+          required: ['id', 'title', 'status', 'reason', 'nextSteps', 'sources'],
+        },
+      },
+    },
+    required: ['areas'],
+  };
+
+  function buildVisibilityPrompt(input: Record<string, unknown>, findings: unknown[]) {
+    const systemInstruction = `You are an expert AI search visibility auditor for small businesses.
+
+Evaluate the business across these 5 specific areas:
+1. AI assistant & search engine mentions
+2. Information accuracy & recency
+3. Answering common customer questions
+4. Listings, contact details & structured data
+5. Trust-building content (reviews, case studies, About)
+
+Rules:
+1. For each area, assign a status: "green", "yellow", "red", or "not_enough_info".
+2. If evidence is thin or missing, status must be "not_enough_info".
+3. Never assign "green" without at least one cited source URL from the findings.
+4. Give a one-sentence reason that quotes or points to a specific finding/source.
+5. Provide 1 to 3 budget-aware, free-first next steps per area (tiered as "Free", "Low cost", or "Paid" with estimated time like "15 minutes"). Only suggest paid steps if budget allows ("Under $50", "$50 to $500", "More than $500").
+6. Return ONLY strict JSON in this exact structure:
+{
+  "areas": [
+    {
+      "id": 1,
+      "title": "AI assistant & search engine mentions",
+      "status": "green" | "yellow" | "red" | "not_enough_info",
+      "reason": "...",
+      "nextSteps": [ { "text": "...", "tier": "Free" | "Low cost" | "Paid", "time": "..." } ],
+      "sources": [ { "url": "...", "claim": "..." } ]
+    }
+  ]
+}`;
+    const userMessage = `User business input: ${JSON.stringify(input)}\nSearch agent findings: ${JSON.stringify(findings)}`;
+    return { systemInstruction, userMessage, schema: VISIBILITY_EVAL_SCHEMA };
+  }
+
+  function sanitizeVisibilityAreas(rawText: string) {
+    let parsed: any = {};
+    try {
+      const cleaned = rawText
+        .trim()
+        .replace(/^```(?:json)?\s*/i, '')
+        .replace(/\s*```$/i, '');
+      parsed = JSON.parse(cleaned);
+    } catch {
+      parsed = { areas: [] };
+    }
+
+    const validAreas = Array.isArray(parsed?.areas) ? parsed.areas.slice(0, 5) : [];
+    return validAreas.map((a: any, index: number) => {
+      const id = typeof a?.id === 'number' ? a.id : index + 1;
+      const title = typeof a?.title === 'string' ? a.title : `Area ${id}`;
+      let status = ['green', 'yellow', 'red', 'not_enough_info'].includes(a?.status) ? a.status : 'not_enough_info';
+      const sources = Array.isArray(a?.sources)
+        ? a.sources
+            .map((s: any) => ({ url: String(s?.url || '').trim(), claim: String(s?.claim || '') }))
+            .filter((s: { url: string; claim: string }) => isSafeHttpUrl(s.url))
+        : [];
+
+      if (status === 'green' && sources.length === 0) {
+        status = 'yellow';
+      }
+
+      const reason = typeof a?.reason === 'string' && a.reason.trim()
+        ? a.reason.trim()
+        : 'Estimated based on available search findings.';
+
+      const nextSteps = Array.isArray(a?.nextSteps)
+        ? a.nextSteps.slice(0, 3).map((ns: any) => ({
+            text: String(ns?.text || 'Review content update'),
+            tier: ['Free', 'Low cost', 'Paid'].includes(ns?.tier) ? ns.tier : 'Free',
+            time: String(ns?.time || '15 minutes'),
+          }))
+        : [{ text: 'Publish structured FAQ page', tier: 'Free', time: '30 minutes' }];
+
+      return { id, title, status, reason, nextSteps, sources };
+    });
+  }
+
   // -------------------------------------------------------------------------
   // API Routes
   // -------------------------------------------------------------------------
@@ -256,6 +402,36 @@ Rules:
     }
   });
 
+  app.post('/api/visibility/prepare', (req, res) => {
+    const body = req.body;
+    if (!isPlainObject(body)) {
+      res.status(400).json({ error: 'Please send valid details to prepare this check.' });
+      return;
+    }
+    const input = isPlainObject(body.input) ? body.input : {};
+    const findings = Array.isArray(body.findings) ? body.findings : [];
+    res.json(buildVisibilityPrompt(input, findings));
+  });
+
+  app.post('/api/visibility/validate', (req, res) => {
+    const ip = getVisitorIp(req);
+    if (!checkValidateHourlyLimit(ip)) {
+      res.status(429).json({ error: 'Too many check requests right now. Please wait a bit and try again.' });
+      return;
+    }
+    const body = req.body;
+    if (!isPlainObject(body) || typeof body.rawText !== 'string') {
+      res.status(400).json({ error: 'Please send the response text so we can check it.' });
+      return;
+    }
+    if (body.rawText.length > MAX_VALIDATE_TEXT_CHARS) {
+      res.status(400).json({ error: 'The response was too large to check. Please try again.' });
+      return;
+    }
+    const areas = sanitizeVisibilityAreas(body.rawText);
+    res.json({ areas, provider: 'puter' });
+  });
+
   app.post('/api/visibility/evaluate', async (req, res) => {
     const body = req.body;
     if (!isPlainObject(body)) {
@@ -287,36 +463,8 @@ Rules:
       }
 
       const ai = new GoogleGenAI({ apiKey });
-      const prompt = `You are an expert AI search visibility auditor for small businesses.
-User business input: ${JSON.stringify(input)}
-Search agent findings: ${JSON.stringify(findings)}
-
-Evaluate the business across these 5 specific areas:
-1. AI assistant & search engine mentions
-2. Information accuracy & recency
-3. Answering common customer questions
-4. Listings, contact details & structured data
-5. Trust-building content (reviews, case studies, About)
-
-Rules:
-1. For each area, assign a status: "green", "yellow", "red", or "not_enough_info".
-2. If evidence is thin or missing, status must be "not_enough_info".
-3. Never assign "green" without at least one cited source URL from the findings.
-4. Give a one-sentence reason that quotes or points to a specific finding/source.
-5. Provide 1 to 3 budget-aware, free-first next steps per area (tiered as "Free", "Low cost", or "Paid" with estimated time like "15 minutes"). Only suggest paid steps if budget allows ("Under $50", "$50 to $500", "More than $500").
-6. Return ONLY strict JSON in this exact structure:
-{
-  "areas": [
-    {
-      "id": 1,
-      "title": "AI assistant & search engine mentions",
-      "status": "green" | "yellow" | "red" | "not_enough_info",
-      "reason": "...",
-      "nextSteps": [ { "text": "...", "tier": "Free" | "Low cost" | "Paid", "time": "..." } ],
-      "sources": [ { "url": "...", "claim": "..." } ]
-    }
-  ]
-}`;
+      const { systemInstruction, userMessage } = buildVisibilityPrompt(input, findings);
+      const prompt = `${systemInstruction}\n\n${userMessage}`;
 
       const response = await ai.models.generateContent({
         model: DEFAULT_MODEL,
@@ -327,45 +475,85 @@ Rules:
       });
 
       const rawText = response.text || '{}';
-      let parsed: any = {};
-      try {
-        parsed = JSON.parse(rawText);
-      } catch {
-        parsed = { areas: [] };
-      }
+      const sanitizedAreas = sanitizeVisibilityAreas(rawText);
 
-      const validAreas = Array.isArray(parsed.areas) ? parsed.areas.slice(0, 5) : [];
-      const sanitizedAreas = validAreas.map((a: any, index: number) => {
-        const id = typeof a.id === 'number' ? a.id : index + 1;
-        const title = typeof a.title === 'string' ? a.title : `Area ${id}`;
-        let status = ['green', 'yellow', 'red', 'not_enough_info'].includes(a.status) ? a.status : 'not_enough_info';
-        const sources = Array.isArray(a.sources) ? a.sources.map((s: any) => ({ url: String(s.url || ''), claim: String(s.claim || '') })) : [];
-
-        if (status === 'green' && sources.length === 0) {
-          status = 'yellow';
-        }
-
-        const reason = typeof a.reason === 'string' && a.reason.trim()
-          ? a.reason.trim()
-          : 'Estimated based on available search findings.';
-
-        const nextSteps = Array.isArray(a.nextSteps)
-          ? a.nextSteps.slice(0, 3).map((ns: any) => ({
-              text: String(ns.text || 'Review content update'),
-              tier: ['Free', 'Low cost', 'Paid'].includes(ns.tier) ? ns.tier : 'Free',
-              time: String(ns.time || '15 minutes'),
-            }))
-          : [{ text: 'Publish structured FAQ page', tier: 'Free', time: '30 minutes' }];
-
-        return { id, title, status, reason, nextSteps, sources };
-      });
-
-      const resultData = { areas: sanitizedAreas };
+      const resultData = { areas: sanitizedAreas, provider: 'gemini' };
       setCachedResult(cacheKey, resultData);
       res.json(resultData);
     } catch (err) {
       res.status(500).json({ error: err instanceof Error ? err.message : 'Evaluation failed' });
     }
+  });
+
+  app.post('/api/agents/prepare', (req, res) => {
+    const body = req.body;
+    if (!isPlainObject(body)) {
+      res.status(400).json({ error: 'Please send valid details to prepare this step.' });
+      return;
+    }
+    if (!isAgentId(body.agentId)) {
+      res.status(400).json({ error: 'Please choose a supported helper and try again.' });
+      return;
+    }
+    if (!isPlainObject(body.runtimeInput)) {
+      res.status(400).json({ error: 'Please send valid input details and try again.' });
+      return;
+    }
+    const toolMode: ToolMode = body.toolMode === 'fixture' ? 'fixture' : 'live';
+    const promptPkg = buildAgentPrompt(body.agentId, body.runtimeInput);
+    res.json({
+      agentId: body.agentId,
+      toolMode,
+      systemInstruction: promptPkg.systemInstruction,
+      userMessage: promptPkg.userMessage,
+      schema: promptPkg.schema,
+    });
+  });
+
+  app.post('/api/agents/validate', (req, res) => {
+    const ip = getVisitorIp(req);
+    if (!checkValidateHourlyLimit(ip)) {
+      res.status(429).json({ error: 'Too many check requests right now. Please wait a bit and try again.' });
+      return;
+    }
+    const body = req.body;
+    if (!isPlainObject(body)) {
+      res.status(400).json({ error: 'Please send valid details to check this result.' });
+      return;
+    }
+    if (!isAgentId(body.agentId)) {
+      res.status(400).json({ error: 'Please choose a supported helper and try again.' });
+      return;
+    }
+    if (typeof body.rawText !== 'string') {
+      res.status(400).json({ error: 'Please send the response text so we can check it.' });
+      return;
+    }
+    if (body.rawText.length > MAX_VALIDATE_TEXT_CHARS) {
+      res.status(400).json({ error: 'The response was too large to check. Please try again.' });
+      return;
+    }
+
+    const model: ModelId = body.model === undefined ? DEFAULT_MODEL : isSupportedModel(body.model) ? body.model : DEFAULT_MODEL;
+    const thinkingLevel =
+      typeof body.thinkingLevel === 'string' && VALID_THINKING_LEVELS.has(body.thinkingLevel as ThinkingLevel)
+        ? (body.thinkingLevel as ThinkingLevel)
+        : undefined;
+    const toolMode: ToolMode = body.toolMode === 'fixture' ? 'fixture' : 'live';
+    const attempts = typeof body.attempts === 'number' ? Math.min(Math.max(Math.floor(body.attempts), 1), 4) : 1;
+    const durationMs = typeof body.durationMs === 'number' && Number.isFinite(body.durationMs) ? Math.max(0, Math.floor(body.durationMs)) : 0;
+    const runtimeInput = isPlainObject(body.runtimeInput) ? body.runtimeInput : {};
+
+    const result = validateAgentRawOutput(body.agentId, body.rawText, {
+      model,
+      thinkingLevel,
+      toolMode,
+      attempts,
+      durationMs,
+      runtimeInput,
+      provider: 'puter',
+    });
+    res.json(result);
   });
 
   app.post('/api/agents/run', async (req, res) => {

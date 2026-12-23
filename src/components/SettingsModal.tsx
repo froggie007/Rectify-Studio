@@ -1,6 +1,8 @@
 import { useState, useEffect } from 'react';
 import { Volume2, X, Sun, Moon, Type, ShieldAlert, Zap } from 'lucide-react';
 import { apiGetUsage } from '../lib/api';
+import { loadAiProvider, saveAiProvider } from '../lib/puterAI';
+import type { AiProvider } from '../../shared/specs.ts';
 
 export function SettingsModal({
   isOpen,
@@ -22,6 +24,12 @@ export function SettingsModal({
   const [speaking, setSpeaking] = useState(false);
   const [runsLeft, setRunsLeft] = useState<number | null>(null);
   const [savedMsg, setSavedMsg] = useState(false);
+  const [aiProvider, setAiProvider] = useState<AiProvider>(() => loadAiProvider());
+
+  const handleSelectProvider = (provider: AiProvider) => {
+    setAiProvider(provider);
+    saveAiProvider(provider);
+  };
 
   useEffect(() => {
     if (isOpen) {
@@ -111,6 +119,52 @@ export function SettingsModal({
           <span className="font-mono font-bold text-sm text-teal-800 dark:text-teal-300">
             {runsLeft !== null ? `${runsLeft} / 10` : '10 / 10'}
           </span>
+        </div>
+
+        {/* AI Provider choice */}
+        <div className="space-y-2">
+          <span className="block text-xs font-semibold text-stone-700 dark:text-stone-300 uppercase tracking-wider">
+            AI provider
+          </span>
+          <div className="space-y-2" role="radiogroup" aria-label="AI provider">
+            <label
+              className={`flex items-start gap-2.5 p-3 rounded-xl border text-xs cursor-pointer transition-colors ${
+                aiProvider === 'puter'
+                  ? 'border-teal-700 bg-teal-50 dark:bg-teal-950/60 text-teal-900 dark:text-teal-200 font-semibold'
+                  : 'border-stone-300 dark:border-stone-700 text-stone-700 dark:text-stone-300'
+              }`}
+            >
+              <input
+                type="radio"
+                name="ai-provider"
+                value="puter"
+                checked={aiProvider === 'puter'}
+                onChange={() => handleSelectProvider('puter')}
+                className="mt-0.5 accent-teal-700"
+              />
+              <span>Free AI through Puter (recommended)</span>
+            </label>
+            <label
+              className={`flex items-start gap-2.5 p-3 rounded-xl border text-xs cursor-pointer transition-colors ${
+                aiProvider === 'gemini'
+                  ? 'border-teal-700 bg-teal-50 dark:bg-teal-950/60 text-teal-900 dark:text-teal-200 font-semibold'
+                  : 'border-stone-300 dark:border-stone-700 text-stone-700 dark:text-stone-300'
+              }`}
+            >
+              <input
+                type="radio"
+                name="ai-provider"
+                value="gemini"
+                checked={aiProvider === 'gemini'}
+                onChange={() => handleSelectProvider('gemini')}
+                className="mt-0.5 accent-teal-700"
+              />
+              <span>Google Gemini (uses today's free checks)</span>
+            </label>
+          </div>
+          <p className="text-xs text-stone-600 dark:text-stone-400 leading-relaxed">
+            The first time, Puter may ask you to sign in with a free Puter account. If you skip it, we use our own AI instead. Your business details are sent to Puter and its AI providers when you use this option.
+          </p>
         </div>
 
         <div className="space-y-4 pt-2">

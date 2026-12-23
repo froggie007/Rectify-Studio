@@ -1,6 +1,7 @@
 import type {
   AgentId,
   AgentRunResult,
+  AiProvider,
   FixtureBundle,
   ModelId,
   PublishVerificationResult,
@@ -10,6 +11,12 @@ import type {
   ToolMode,
 } from '../../shared/specs.ts';
 import type { EvalCase, EvalRunResult } from '../../shared/evals.ts';
+import {
+  callPuterChat,
+  ensurePuterSignedIn,
+  isPuterAvailable,
+  loadAiProvider,
+} from './puterAI.ts';
 
 async function parseResponse<T>(res: Response): Promise<T> {
   const text = await res.text();
@@ -34,6 +41,82 @@ export async function apiHealth(): Promise<{ ok: boolean; serverKeyConfigured: b
   return parseResponse(res);
 }
 
+async function runAgentViaPuter<T>(params: {
+  agentId: AgentId;
+  model: ModelId;
+  thinkingLevel?: ThinkingLevel;
+  runtimeInput: Record<string, unknown>;
+  toolMode?: ToolMode;
+  maxRetries?: number;
+}): Promise<AgentRunResult<T> | null> {
+  const startedAt = Date.now();
+  const maxRetries = Math.min(Math.max(params.maxRetries ?? 2, 0), 3);
+
+  try {
+    const prepRes = await fetch('/api/agents/prepare', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        agentId: params.agentId,
+        runtimeInput: params.runtimeInput,
+        toolMode: params.toolMode ?? 'live',
+      }),
+    });
+    if (!prepRes.ok) return null;
+
+    const prepared = (await prepRes.json()) as {
+      systemInstruction: string;
+      userMessage: string;
+      schema: unknown;
+    };
+    if (!prepared?.systemInstruction || !prepared?.userMessage) {
+      return null;
+    }
+
+    let lastErrors: Array<{ path: string; message: string }> = [];
+
+    for (let attempt = 1; attempt <= maxRetries + 1; attempt += 1) {
+      const userPrompt =
+        attempt === 1
+          ? prepared.userMessage
+          : `${prepared.userMessage}\n\n[VALIDATION_RETRY_NOTICE]\nYour previous JSON response failed strict schema validation with these errors:\n${lastErrors
+              .map((e) => `- ${e.path}: ${e.message}`)
+              .join('\n')}\nReturn ONLY a corrected JSON object matching the exact schema. No prose outside JSON.`;
+
+      const rawText = await callPuterChat([
+        { role: 'system', content: prepared.systemInstruction },
+        { role: 'user', content: userPrompt },
+      ]);
+
+      const valRes = await fetch('/api/agents/validate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          agentId: params.agentId,
+          rawText,
+          runtimeInput: params.runtimeInput,
+          model: params.model,
+          thinkingLevel: params.thinkingLevel,
+          toolMode: params.toolMode ?? 'live',
+          attempts: attempt,
+          durationMs: Date.now() - startedAt,
+        }),
+      });
+      if (!valRes.ok) return null;
+
+      const validated = (await valRes.json()) as AgentRunResult<T>;
+      if (validated.valid) {
+        return { ...validated, provider: 'puter' };
+      }
+      lastErrors = Array.isArray(validated.validationErrors) ? validated.validationErrors : [];
+    }
+
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 export async function apiRunAgent<T = unknown>(params: {
   agentId: AgentId;
   model: ModelId;
@@ -43,12 +126,82 @@ export async function apiRunAgent<T = unknown>(params: {
   fixture?: FixtureBundle;
   maxRetries?: number;
 }): Promise<AgentRunResult<T>> {
+  const canUsePuter =
+    (params.agentId === 'orchestrator' || params.agentId === 'content_rectify') &&
+    loadAiProvider() === 'puter' &&
+    isPuterAvailable();
+
+  if (canUsePuter) {
+    const signedIn = await ensurePuterSignedIn();
+    if (signedIn) {
+      const puterResult = await runAgentViaPuter<T>(params);
+      if (puterResult && puterResult.valid) {
+        return puterResult;
+      }
+    }
+  }
+
   const res = await fetch('/api/agents/run', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(params),
   });
-  return parseResponse<AgentRunResult<T>>(res);
+  const result = await parseResponse<AgentRunResult<T>>(res);
+  return { ...result, provider: result.provider ?? 'gemini' };
+}
+
+export async function apiEvaluateVisibility<T = unknown>(
+  input: Record<string, unknown>,
+  findings: unknown[]
+): Promise<{ areas: T[]; provider: AiProvider }> {
+  if (loadAiProvider() === 'puter' && isPuterAvailable()) {
+    const signedIn = await ensurePuterSignedIn();
+    if (signedIn) {
+      try {
+        const prepRes = await fetch('/api/visibility/prepare', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ input, findings }),
+        });
+        if (prepRes.ok) {
+          const prepared = (await prepRes.json()) as {
+            systemInstruction: string;
+            userMessage: string;
+          };
+          if (prepared?.systemInstruction && prepared?.userMessage) {
+            const rawText = await callPuterChat([
+              { role: 'system', content: prepared.systemInstruction },
+              { role: 'user', content: prepared.userMessage },
+            ]);
+            const valRes = await fetch('/api/visibility/validate', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ rawText }),
+            });
+            if (valRes.ok) {
+              const validated = (await valRes.json()) as { areas?: T[] };
+              if (Array.isArray(validated.areas) && validated.areas.length > 0) {
+                return { areas: validated.areas, provider: 'puter' };
+              }
+            }
+          }
+        }
+      } catch {
+        // Silently fall back to Gemini below
+      }
+    }
+  }
+
+  const evalRes = await fetch('/api/visibility/evaluate', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ input, findings }),
+  });
+  const evalData = await parseResponse<{ areas?: T[]; provider?: AiProvider }>(evalRes);
+  return {
+    areas: Array.isArray(evalData.areas) ? evalData.areas : [],
+    provider: evalData.provider ?? 'gemini',
+  };
 }
 
 export async function apiRunEvals(params: {

@@ -49,6 +49,14 @@ export function AgentOutputView({
               <span>JSON mode + server validator</span>
             </>
           )}
+          {result.provider && (
+            <>
+              <span aria-hidden="true" className="text-slate-300">·</span>
+              <span className="font-medium text-slate-700">
+                {result.provider === 'puter' ? 'Answered with Puter' : 'Answered with Gemini'}
+              </span>
+            </>
+          )}
         </div>
 
         <div className="inline-flex items-center gap-0.5 p-0.5 bg-slate-100 rounded-md">

@@ -7,8 +7,10 @@ import {
 import type {
   AgentId,
   AgentRunResult,
+  AiProvider,
   FixtureBundle,
   GroundedSource,
+  JsonSchemaNode,
   ModelId,
   ThinkingLevel,
   ToolCallTrace,
@@ -52,6 +54,113 @@ export interface RunAgentOptions {
   toolMode?: ToolMode;
   fixture?: FixtureBundle;
   maxRetries?: number;
+}
+
+export interface AgentPromptPackage {
+  systemInstruction: string;
+  userMessage: string;
+  schema: JsonSchemaNode;
+}
+
+export function buildAgentPrompt(
+  agentId: AgentId,
+  runtimeInput: Record<string, unknown>
+): AgentPromptPackage {
+  const spec = AGENT_SPECS[agentId];
+  return {
+    systemInstruction: spec.systemInstruction,
+    userMessage: JSON.stringify(runtimeInput, null, 2),
+    schema: spec.responseSchema,
+  };
+}
+
+export function validateAgentRawOutput(
+  agentId: AgentId,
+  rawText: string,
+  meta?: {
+    model?: ModelId;
+    thinkingLevel?: ThinkingLevel;
+    toolMode?: ToolMode;
+    attempts?: number;
+    durationMs?: number;
+    runtimeInput?: Record<string, unknown>;
+    provider?: AiProvider;
+  }
+): AgentRunResult {
+  const model: ModelId = meta?.model ?? DEFAULT_MODEL;
+  const modelOption = getModelOption(model);
+  const thinkingLevel: ThinkingLevel =
+    meta?.thinkingLevel && modelOption.supportedThinkingLevels.includes(meta.thinkingLevel)
+      ? meta.thinkingLevel
+      : modelOption.defaultThinkingLevel;
+  const toolMode: ToolMode = meta?.toolMode === 'fixture' ? 'fixture' : 'live';
+  const attempts = typeof meta?.attempts === 'number' && meta.attempts >= 1 ? meta.attempts : 1;
+  const durationMs = typeof meta?.durationMs === 'number' && meta.durationMs >= 0 ? meta.durationMs : 0;
+  const provider: AiProvider = meta?.provider ?? 'puter';
+
+  const parsedResult = parseUntrustedJson(rawText);
+  if (parsedResult.ok === false) {
+    return {
+      agentId,
+      model,
+      thinkingLevel,
+      toolMode,
+      valid: false,
+      parsed: null,
+      rawText,
+      validationErrors: [{ path: '$', message: parsedResult.error }],
+      policyChecks: [],
+      attempts,
+      durationMs,
+      groundedSources: [],
+      toolTrace: [],
+      schemaMode: 'json_only',
+      temperatureApplied: null,
+      provider,
+    };
+  }
+
+  const validation = validateAgentOutput(agentId, parsedResult.value);
+  if (!validation.valid) {
+    return {
+      agentId,
+      model,
+      thinkingLevel,
+      toolMode,
+      valid: false,
+      parsed: null,
+      rawText,
+      validationErrors: validation.errors,
+      policyChecks: [],
+      attempts,
+      durationMs,
+      groundedSources: [],
+      toolTrace: [],
+      schemaMode: 'json_only',
+      temperatureApplied: null,
+      provider,
+    };
+  }
+
+  const policyChecks = runPolicyChecks(agentId, parsedResult.value, meta?.runtimeInput ?? {});
+  return {
+    agentId,
+    model,
+    thinkingLevel,
+    toolMode,
+    valid: true,
+    parsed: parsedResult.value,
+    rawText,
+    validationErrors: [],
+    policyChecks,
+    attempts,
+    durationMs,
+    groundedSources: [],
+    toolTrace: [],
+    schemaMode: 'json_only',
+    temperatureApplied: null,
+    provider,
+  };
 }
 
 // Generic production-named function declarations used when executing deterministic fixture evals
@@ -282,11 +391,12 @@ export async function runAgent(options: RunAgentOptions): Promise<AgentRunResult
       toolTrace: [],
       schemaMode,
       temperatureApplied,
+      provider: 'gemini',
       error: formatGeminiError(err),
     };
   }
 
-  const baseUserJson = JSON.stringify(options.runtimeInput, null, 2);
+  const { systemInstruction, userMessage: baseUserJson } = buildAgentPrompt(agentId, options.runtimeInput);
   let lastRawText = '';
   let lastErrors: ValidationIssue[] = [];
   let lastSources: GroundedSource[] = [];
@@ -307,7 +417,7 @@ export async function runAgent(options: RunAgentOptions): Promise<AgentRunResult
       const req: Record<string, unknown> = {
         model,
         input,
-        system_instruction: spec.systemInstruction,
+        system_instruction: systemInstruction,
         generation_config: generationConfig,
         store: false,
         response_format:
@@ -421,6 +531,7 @@ export async function runAgent(options: RunAgentOptions): Promise<AgentRunResult
         toolTrace: lastToolTrace,
         schemaMode,
         temperatureApplied,
+        provider: 'gemini',
       };
     } catch (err) {
       return {
@@ -439,6 +550,7 @@ export async function runAgent(options: RunAgentOptions): Promise<AgentRunResult
         toolTrace: lastToolTrace,
         schemaMode,
         temperatureApplied,
+        provider: 'gemini',
         error: formatGeminiError(err),
       };
     }
@@ -460,6 +572,7 @@ export async function runAgent(options: RunAgentOptions): Promise<AgentRunResult
     toolTrace: lastToolTrace,
     schemaMode,
     temperatureApplied,
+    provider: 'gemini',
     error: `Output failed strict JSON schema validation after ${maxRetries + 1} attempts.`,
   };
 }

@@ -88,7 +88,7 @@ export function HelpView() {
             Contact Support
           </h2>
           <p className="text-sm text-stone-600 dark:text-stone-300 leading-relaxed">
-            Need help? Email us at <span className="font-mono font-bold text-teal-700 dark:text-teal-400">support@example.com</span>
+            Need help? Email us at <span className="font-mono font-bold text-teal-700 dark:text-teal-400">Bdougall23@gmail.com</span>
           </p>
         </div>
 
@@ -96,7 +96,7 @@ export function HelpView() {
           <button
             type="button"
             onClick={() => {
-              navigator.clipboard.writeText('support@example.com');
+              navigator.clipboard.writeText('Bdougall23@gmail.com');
               setCopiedEmail(true);
               setTimeout(() => setCopiedEmail(false), 2500);
             }}

@@ -607,8 +607,20 @@ export function PipelineView({
               <div className="space-y-6">
                 <div className="p-4 rounded-2xl bg-teal-50 dark:bg-teal-950/40 border border-teal-200 dark:border-teal-800 text-teal-900 dark:text-teal-200 text-sm flex items-start gap-3">
                   <CheckCircle2 className="w-5 h-5 text-teal-700 dark:text-teal-400 shrink-0 mt-0.5" aria-hidden="true" />
-                  <div className="space-y-1">
-                    <p className="font-semibold">Analysis complete!</p>
+                  <div className="space-y-1 flex-1">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p className="font-semibold">Analysis complete!</p>
+                      {(() => {
+                        const rectifyStep = activeRun.steps.find((s) => s.agentId === 'content_rectify');
+                        const provider = rectifyStep?.result.provider;
+                        if (!provider) return null;
+                        return (
+                          <span className="text-xs font-medium text-teal-800 dark:text-teal-300">
+                            {provider === 'puter' ? 'Answered with Puter' : 'Answered with Gemini'}
+                          </span>
+                        );
+                      })()}
+                    </div>
                     <p className="text-stone-700 dark:text-stone-300 leading-relaxed">
                       {activeRun.lastRectificationPlan.summary || 'We have prepared recommended content updates and citation checks based on live AI search analysis.'}
                     </p>

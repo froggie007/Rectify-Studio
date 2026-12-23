@@ -13,8 +13,8 @@ import {
   TrendingUp,
 } from 'lucide-react';
 import { DEFAULT_MODEL } from '../../shared/specs.ts';
-import type { SearchProcessOutput } from '../../shared/specs.ts';
-import { apiRunAgent } from '../lib/api.ts';
+import type { AiProvider, SearchProcessOutput } from '../../shared/specs.ts';
+import { apiEvaluateVisibility, apiRunAgent } from '../lib/api.ts';
 import { makeId } from '../lib/storage.ts';
 
 export type BudgetChoice = 'Nothing' | 'Under $50' | '$50 to $500' | 'More than $500';
@@ -48,6 +48,7 @@ export interface VisibilityCheckRecord {
   overallScore: number;
   areas: VisibilityAreaResult[];
   summary: string;
+  provider?: AiProvider;
 }
 
 const STORAGE_KEY = 'rectify_visibility_history';
@@ -143,31 +144,13 @@ export function VisibilityCheckView({
       const searchReport = spResult.valid ? spResult.parsed : null;
       const findings = searchReport?.findings ?? [];
 
-      setBusyLabel('Asking Gemini to evaluate the 5 visibility areas...');
+      setBusyLabel('Evaluating the 5 visibility areas...');
 
-      // Send findings and user input to server endpoint /api/visibility/evaluate for true LLM rating
-      const evalRes = await fetch('/api/visibility/evaluate', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          input: { whatSells, customers, website, topQuestions, channels, budget },
-          findings,
-        }),
-      });
-
-      if (!evalRes.ok) {
-        const errText = await evalRes.text();
-        let errMsg = 'Failed to evaluate visibility findings';
-        try {
-          const errJson = JSON.parse(errText);
-          if (errJson && typeof errJson.error === 'string') errMsg = errJson.error;
-        } catch {
-          if (errText) errMsg = errText;
-        }
-        throw new Error(errMsg);
-      }
-
-      const evalData = await evalRes.json();
+      // Rate findings with Puter first (when enabled/available), falling back to Gemini automatically.
+      const evalData = await apiEvaluateVisibility<VisibilityAreaResult>(
+        { whatSells, customers, website, topQuestions, channels, budget },
+        findings
+      );
       const areas: VisibilityAreaResult[] = Array.isArray(evalData.areas) ? evalData.areas : [];
 
       const greenCount = areas.filter((a) => a.status === 'green').length;
@@ -180,7 +163,8 @@ export function VisibilityCheckView({
         input: { whatSells, customers, website, topQuestions, channels, budget },
         overallScore,
         areas,
-        summary: searchReport?.summary || 'Completed LLM-evaluated AI visibility audit.',
+        summary: searchReport?.summary || 'Completed AI visibility audit.',
+        provider: evalData.provider,
       };
 
       setHistory((prev) => [newRecord, ...prev]);
@@ -432,13 +416,18 @@ export function VisibilityCheckView({
                 <span className="text-xs font-bold uppercase tracking-wider text-teal-700 dark:text-teal-400">
                   Estimated Visibility Score
                 </span>
-                <div className="flex items-baseline gap-3">
+                <div className="flex flex-wrap items-baseline gap-3">
                   <span className="font-display text-4xl sm:text-5xl font-bold text-stone-900 dark:text-stone-100 tabular-nums">
                     {activeRecord.overallScore}%
                   </span>
                   <span className="text-sm text-stone-500 dark:text-stone-400">
                     Budget tier: <strong className="text-stone-800 dark:text-stone-200">{activeRecord.input.budget}</strong>
                   </span>
+                  {activeRecord.provider && (
+                    <span className="text-xs font-medium text-teal-800 dark:text-teal-300">
+                      {activeRecord.provider === 'puter' ? 'Answered with Puter' : 'Answered with Gemini'}
+                    </span>
+                  )}
                 </div>
               </div>
 
