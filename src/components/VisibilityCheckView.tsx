@@ -93,6 +93,8 @@ export function VisibilityCheckView({
   const [busyLabel, setBusyLabel] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [confirmationMessage, setConfirmationMessage] = useState<string | null>(null);
+  const [isExample, setIsExample] = useState(false);
+  const [exampleBanner, setExampleBanner] = useState<string | null>(null);
 
   useEffect(() => {
     saveVisibilityHistory(history);
@@ -115,16 +117,34 @@ export function VisibilityCheckView({
   };
 
   const handleFillExample = () => {
-    setBusinessName('TaskPulse');
+    setBusinessName('Example Co');
     setCountry('Canada');
-    setWhatSells('Simple Kanban project management software for remote startup teams');
-    setCustomers('Early-stage founders, product managers, and remote engineering leads');
-    setWebsite('taskpulse.io');
+    setWhatSells('Sample product or service for small business customers (example only)');
+    setCustomers('Sample customers looking for reliable service in Canada');
+    setWebsite('example.com');
     setTopQuestions(
-      'What is the best simple Kanban app for remote startups?\nHow much does lightweight project management software cost?\nWhich Kanban tools offer real-time team sync with a free tier?'
+      'Where can I buy this type of product?\nWhat is the best provider for small businesses?\nHow much does this service usually cost?'
     );
-    setChannels('Product Hunt, Twitter/X, GitHub');
+    setChannels('Search engines, directory listings, social media');
     setBudget('Under $50');
+    setError(null);
+    setIsExample(true);
+    setExampleBanner('Example filled in. You can change anything before you start.');
+    setStep(1);
+  };
+
+  const handleClearForm = () => {
+    setBusinessName('');
+    setCountry('');
+    setWhatSells('');
+    setCustomers('');
+    setWebsite('');
+    setTopQuestions('');
+    setChannels('');
+    setBudget('Nothing');
+    setError(null);
+    setIsExample(false);
+    setExampleBanner(null);
   };
 
   const handleRunCheck = async () => {
@@ -270,15 +290,27 @@ export function VisibilityCheckView({
             </p>
           </div>
 
-          {step !== 1 && step !== 4 && (
-            <button
-              type="button"
-              onClick={handleFillExample}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg bg-teal-50 dark:bg-teal-950/70 text-teal-800 dark:text-teal-300 border border-teal-200 dark:border-teal-800 hover:bg-teal-100 transition-colors"
-            >
-              <Sparkles className="w-3.5 h-3.5" />
-              <span>Fill sample startup</span>
-            </button>
+          {(step === 1 || step === 2) && (
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={handleFillExample}
+                aria-label="Fill sample startup example into the form"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg bg-teal-50 dark:bg-teal-950/70 text-teal-800 dark:text-teal-300 border border-teal-200 dark:border-teal-800 hover:bg-teal-100 transition-colors"
+              >
+                <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Fill sample startup</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleClearForm}
+                aria-label="Clear form fields"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-800 text-stone-700 dark:text-stone-300 hover:bg-stone-50 dark:hover:bg-stone-700 transition-colors"
+              >
+                <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Clear form</span>
+              </button>
+            </div>
           )}
         </div>
 
@@ -291,6 +323,7 @@ export function VisibilityCheckView({
                 <button
                   key={rec.id}
                   type="button"
+                  aria-label={`Open past audit for ${rec.input.businessName || rec.input.website || 'Audit'} (${rec.overallScore}%)`}
                   onClick={() => {
                     setActiveRecord(rec);
                     setStep(4);
@@ -309,13 +342,30 @@ export function VisibilityCheckView({
       {step === 1 && (
         <div className="card-rounded p-6 sm:p-8 bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 space-y-6">
           <div className="space-y-1">
-            <h2 className="font-display text-xl font-bold text-stone-900 dark:text-stone-100">
-              Tell us about your business (6 quick questions)
-            </h2>
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="font-display text-xl font-bold text-stone-900 dark:text-stone-100">
+                Tell us about your business (6 quick questions)
+              </h2>
+              {isExample && (
+                <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-amber-100 text-amber-800 border border-amber-300 dark:bg-amber-950/60 dark:text-amber-300 dark:border-amber-800">
+                  Example only
+                </span>
+              )}
+            </div>
             <p className="text-sm text-stone-600 dark:text-stone-400">
               Every recommendation will respect your budget constraint.
             </p>
           </div>
+
+          {exampleBanner && (
+            <div
+              role="status"
+              aria-live="polite"
+              className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800 text-amber-900 dark:text-amber-200 text-sm font-medium"
+            >
+              {exampleBanner}
+            </div>
+          )}
 
           <div className="space-y-5">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -428,6 +478,8 @@ export function VisibilityCheckView({
                   <button
                     key={b}
                     type="button"
+                    aria-label={`Set monthly marketing budget to ${b}`}
+                    aria-pressed={budget === b}
                     onClick={() => setBudget(b)}
                     className={`px-4 py-3 text-xs sm:text-sm font-semibold rounded-xl border transition-all ${
                       budget === b
@@ -448,23 +500,36 @@ export function VisibilityCheckView({
             </div>
           )}
 
-          <div className="pt-4 flex items-center justify-between">
-            <button
-              type="button"
-              onClick={handleFillExample}
-              className="inline-flex items-center gap-1.5 px-4 py-2.5 text-xs font-semibold rounded-xl border border-stone-300 dark:border-stone-700 text-stone-700 dark:text-stone-300 hover:bg-stone-50 transition-colors"
-            >
-              <Sparkles className="w-3.5 h-3.5 text-teal-600" />
-              <span>Fill Example</span>
-            </button>
+          <div className="pt-4 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                aria-label="Fill Example into the form"
+                onClick={handleFillExample}
+                className="inline-flex items-center gap-1.5 px-4 py-2.5 text-xs font-semibold rounded-xl border border-stone-300 dark:border-stone-700 text-stone-700 dark:text-stone-300 hover:bg-stone-50 transition-colors"
+              >
+                <Sparkles className="w-3.5 h-3.5 text-teal-600" aria-hidden="true" />
+                <span>Fill Example</span>
+              </button>
+              <button
+                type="button"
+                aria-label="Clear form fields"
+                onClick={handleClearForm}
+                className="inline-flex items-center gap-1.5 px-4 py-2.5 text-xs font-semibold rounded-xl border border-stone-300 dark:border-stone-700 text-stone-700 dark:text-stone-300 hover:bg-stone-50 transition-colors"
+              >
+                <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Clear form</span>
+              </button>
+            </div>
 
             <button
               type="button"
+              aria-label="Run AI Visibility Check"
               onClick={handleRunCheck}
               className="btn-accent"
             >
               <span>Run AI Visibility Check</span>
-              <ArrowRight className="w-4 h-4" />
+              <ArrowRight className="w-4 h-4" aria-hidden="true" />
             </button>
           </div>
         </div>
@@ -520,18 +585,20 @@ export function VisibilityCheckView({
               <div className="flex items-center gap-2">
                 <button
                   type="button"
+                  aria-label="Download AI visibility report as JSON"
                   onClick={handleDownloadReport}
                   className="inline-flex items-center gap-1.5 px-4 py-2.5 text-xs font-semibold rounded-xl border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-800 text-stone-700 dark:text-stone-300 hover:bg-stone-50 dark:hover:bg-stone-700 transition-colors"
                 >
-                  <Download className="w-3.5 h-3.5" />
+                  <Download className="w-3.5 h-3.5" aria-hidden="true" />
                   <span>Download report</span>
                 </button>
                 <button
                   type="button"
+                  aria-label="Start a new visibility check"
                   onClick={() => setStep(1)}
                   className="inline-flex items-center gap-1.5 px-4 py-2.5 text-xs font-semibold rounded-xl bg-teal-700 hover:bg-teal-800 text-white transition-colors"
                 >
-                  <RotateCcw className="w-3.5 h-3.5" />
+                  <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
                   <span>New check</span>
                 </button>
               </div>
@@ -703,10 +770,11 @@ export function VisibilityCheckView({
                   <div className="pt-2 flex justify-end">
                     <button
                       type="button"
+                      aria-label={`Fix ${area.title} for me`}
                       onClick={() => onFixForMe(area.title + ': ' + area.reason, activeRecord.input.website)}
                       className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-xl bg-teal-50 dark:bg-teal-950/60 text-teal-800 dark:text-teal-300 border border-teal-200 dark:border-teal-800 hover:bg-teal-100 transition-colors"
                     >
-                      <Sparkles className="w-3.5 h-3.5" />
+                      <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
                       <span>Fix this for me</span>
                     </button>
                   </div>

@@ -36,12 +36,12 @@ type GoalType = 'recommend' | 'fix' | 'research';
 
 const EXAMPLE_STARTUP = {
   goal: 'recommend' as GoalType,
-  companyName: 'TaskPulse',
-  targetDomain: 'taskpulse.io',
-  whatYouOffer: 'Simple Kanban project management software for remote startup teams',
-  whoIsItFor: 'Early-stage founders, product managers, and remote engineering leads',
-  goalDetail: 'What do AI search tools say about our pricing page and how can we get recommended for lightweight project management?',
-  existingContent: 'TaskPulse starts at $15/month per user with unlimited boards and real-time sync.',
+  companyName: 'Example Co',
+  targetDomain: 'example.com',
+  whatYouOffer: 'Sample product or service for small business customers (example only)',
+  whoIsItFor: 'Sample target customers, such as local buyers or busy teams',
+  goalDetail: 'What do AI search tools say about our pricing page and how can we get recommended to our target customers?',
+  existingContent: 'Example Co offers a sample starter plan at $20/month with email support.',
 };
 
 export function PipelineView({
@@ -84,6 +84,8 @@ export function PipelineView({
   const [busyLabel, setBusyLabel] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [confirmationMessage, setConfirmationMessage] = useState<string | null>(null);
+  const [isExample, setIsExample] = useState(false);
+  const [exampleBanner, setExampleBanner] = useState<string | null>(null);
 
   // Persist wizard progress
   useEffect(() => {
@@ -107,6 +109,30 @@ export function PipelineView({
     setWhoIsItFor(EXAMPLE_STARTUP.whoIsItFor);
     setGoalDetail(EXAMPLE_STARTUP.goalDetail);
     setExistingContent(EXAMPLE_STARTUP.existingContent);
+    setError(null);
+    setIsExample(true);
+    setExampleBanner('Example filled in. You can change anything before you start.');
+    setStep(2);
+  };
+
+  const handleClearForm = () => {
+    setGoal('recommend');
+    setCompanyName('');
+    setTargetDomain('');
+    setWhatYouOffer('');
+    setWhoIsItFor('');
+    setGoalDetail('');
+    setExistingContent('');
+    setError(null);
+    setIsExample(false);
+    setExampleBanner(null);
+    localStorage.removeItem('rectify_wizard_goal');
+    localStorage.removeItem('rectify_wizard_company');
+    localStorage.removeItem('rectify_wizard_domain');
+    localStorage.removeItem('rectify_wizard_offer');
+    localStorage.removeItem('rectify_wizard_aud');
+    localStorage.removeItem('rectify_wizard_detail');
+    localStorage.removeItem('rectify_wizard_existing');
   };
 
   const handleStartWorkflow = async () => {
@@ -248,6 +274,8 @@ export function PipelineView({
     setWhoIsItFor('');
     setGoalDetail('');
     setExistingContent('');
+    setIsExample(false);
+    setExampleBanner(null);
     localStorage.removeItem('rectify_wizard_step');
     localStorage.removeItem('rectify_wizard_goal');
     localStorage.removeItem('rectify_wizard_company');
@@ -264,9 +292,16 @@ export function PipelineView({
       <div className="card-rounded p-6 sm:p-8 space-y-6 bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800">
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div>
-            <span className="text-xs font-bold uppercase tracking-wider text-teal-700 dark:text-teal-400">
-              Guided Setup · Step {step} of 5
-            </span>
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-xs font-bold uppercase tracking-wider text-teal-700 dark:text-teal-400">
+                Guided Setup · Step {step} of 5
+              </span>
+              {isExample && step < 4 && (
+                <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-amber-100 text-amber-800 border border-amber-300 dark:bg-amber-950/60 dark:text-amber-300 dark:border-amber-800">
+                  Example only
+                </span>
+              )}
+            </div>
             <h1 className="font-display text-2xl sm:text-3xl font-bold text-stone-900 dark:text-stone-100 mt-1">
               {step === 1 && 'What do you want to do?'}
               {step === 2 && 'Tell us about your startup'}
@@ -277,16 +312,38 @@ export function PipelineView({
           </div>
 
           {step < 4 && (
-            <button
-              type="button"
-              onClick={handleFillExample}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg bg-teal-50 dark:bg-teal-950/70 text-teal-800 dark:text-teal-300 border border-teal-200 dark:border-teal-800 hover:bg-teal-100 transition-colors"
-            >
-              <Sparkles className="w-3.5 h-3.5" />
-              <span>Show me an example</span>
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={handleFillExample}
+                aria-label="Show me an example and fill the form"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg bg-teal-50 dark:bg-teal-950/70 text-teal-800 dark:text-teal-300 border border-teal-200 dark:border-teal-800 hover:bg-teal-100 transition-colors"
+              >
+                <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Show me an example</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleClearForm}
+                aria-label="Clear form fields"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-800 text-stone-700 dark:text-stone-300 hover:bg-stone-50 dark:hover:bg-stone-700 transition-colors"
+              >
+                <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Clear form</span>
+              </button>
+            </div>
           )}
         </div>
+
+        {exampleBanner && step < 4 && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800 text-amber-900 dark:text-amber-200 text-sm font-medium"
+          >
+            {exampleBanner}
+          </div>
+        )}
 
         {/* Progress bar */}
         <div className="w-full bg-stone-100 dark:bg-stone-800 h-2.5 rounded-full overflow-hidden">
@@ -330,6 +387,8 @@ export function PipelineView({
                   <button
                     key={item.id}
                     type="button"
+                    aria-label={item.title}
+                    aria-pressed={selected}
                     onClick={() => setGoal(item.id)}
                     className={`w-full text-left p-5 rounded-2xl border-2 transition-all flex items-start gap-4 ${
                       selected
@@ -340,7 +399,7 @@ export function PipelineView({
                     <div className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
                       selected ? 'bg-teal-700 text-white' : 'bg-stone-100 dark:bg-stone-700 text-stone-700 dark:text-stone-300'
                     }`}>
-                      <Icon className="w-5 h-5" />
+                      <Icon className="w-5 h-5" aria-hidden="true" />
                     </div>
                     <div className="space-y-1">
                       <h3 className="font-display font-bold text-stone-900 dark:text-stone-100 text-base">
@@ -358,11 +417,12 @@ export function PipelineView({
             <div className="pt-4 flex justify-end">
               <button
                 type="button"
+                aria-label="Continue to step 2"
                 onClick={() => setStep(2)}
                 className="btn-accent"
               >
                 <span>Continue</span>
-                <ArrowRight className="w-4 h-4" />
+                <ArrowRight className="w-4 h-4" aria-hidden="true" />
               </button>
             </div>
           </div>
@@ -450,19 +510,21 @@ export function PipelineView({
             <div className="pt-4 flex items-center justify-between">
               <button
                 type="button"
+                aria-label="Back to step 1"
                 onClick={() => setStep(1)}
                 className="inline-flex items-center gap-2 px-5 py-3 text-sm font-semibold rounded-xl border border-stone-300 dark:border-stone-700 text-stone-700 dark:text-stone-300 hover:bg-stone-50 dark:hover:bg-stone-800 transition-colors"
               >
-                <ArrowLeft className="w-4 h-4" />
+                <ArrowLeft className="w-4 h-4" aria-hidden="true" />
                 <span>Back</span>
               </button>
               <button
                 type="button"
+                aria-label="Continue to step 3"
                 onClick={() => setStep(3)}
                 className="btn-accent"
               >
                 <span>Continue</span>
-                <ArrowRight className="w-4 h-4" />
+                <ArrowRight className="w-4 h-4" aria-hidden="true" />
               </button>
             </div>
           </div>
@@ -493,10 +555,11 @@ export function PipelineView({
             <div className="pt-2 border-t border-stone-200 dark:border-stone-800">
               <button
                 type="button"
+                aria-label={showAdvanced ? 'Hide advanced settings' : 'Show advanced settings'}
                 onClick={() => setShowAdvanced(!showAdvanced)}
                 className="text-xs font-semibold text-teal-700 dark:text-teal-400 hover:underline flex items-center gap-1.5"
               >
-                <Settings className="w-3.5 h-3.5" />
+                <Settings className="w-3.5 h-3.5" aria-hidden="true" />
                 <span>{showAdvanced ? 'Hide advanced settings' : 'Advanced settings (AI model & credentials)'}</span>
               </button>
 
@@ -525,6 +588,8 @@ export function PipelineView({
                         <button
                           key={mode}
                           type="button"
+                          aria-label={`Set credential mode to ${mode}`}
+                          aria-pressed={credentialMode === mode}
                           onClick={() => setCredentialMode(mode)}
                           className={`px-3 py-2 text-xs font-mono rounded-lg border transition-colors ${
                             credentialMode === mode
@@ -544,19 +609,21 @@ export function PipelineView({
             <div className="pt-4 flex items-center justify-between">
               <button
                 type="button"
+                aria-label="Back to step 2"
                 onClick={() => setStep(2)}
                 className="inline-flex items-center gap-2 px-5 py-3 text-sm font-semibold rounded-xl border border-stone-300 dark:border-stone-700 text-stone-700 dark:text-stone-300 hover:bg-stone-50 dark:hover:bg-stone-800 transition-colors"
               >
-                <ArrowLeft className="w-4 h-4" />
+                <ArrowLeft className="w-4 h-4" aria-hidden="true" />
                 <span>Back</span>
               </button>
               <button
                 type="button"
+                aria-label="Start AI Analysis"
                 disabled={busy}
                 onClick={handleStartWorkflow}
                 className="btn-accent"
               >
-                {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Play className="w-4 h-4" />}
+                {busy ? <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" /> : <Play className="w-4 h-4" aria-hidden="true" />}
                 <span>Start AI Analysis</span>
               </button>
             </div>
@@ -583,6 +650,7 @@ export function PipelineView({
                 <div className="mt-3">
                   <button
                     type="button"
+                    aria-label="Try again"
                     onClick={() => setStep(3)}
                     className="px-4 py-2 bg-red-700 text-white rounded-lg text-xs font-semibold"
                   >
@@ -673,6 +741,7 @@ export function PipelineView({
                       <div className="pt-2 flex justify-end">
                         <button
                           type="button"
+                          aria-label={`Preview ${action.title || 'action'}`}
                           onClick={() => onOpenPreview?.(`run_${activeRun.id}_${idx}`)}
                           className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-xl bg-teal-50 dark:bg-teal-950/70 text-teal-800 dark:text-teal-300 border border-teal-200 dark:border-teal-800 hover:bg-teal-100 transition-colors"
                         >
@@ -718,6 +787,7 @@ export function PipelineView({
                 <div className="pt-4 flex flex-wrap items-center justify-between gap-4">
                   <button
                     type="button"
+                    aria-label="Start over and clear wizard"
                     onClick={handleResetWizard}
                     className="inline-flex items-center gap-2 px-5 py-3 text-sm font-semibold rounded-xl border border-stone-300 dark:border-stone-700 text-stone-700 dark:text-stone-300 hover:bg-stone-50 dark:hover:bg-stone-800 transition-colors"
                   >
@@ -727,6 +797,7 @@ export function PipelineView({
 
                   <button
                     type="button"
+                    aria-label="Send recommended actions to review"
                     onClick={() => {
                       if (activeRun && activeRun.lastRectificationPlan) {
                         onQueueActions(activeRun, activeRun.lastRectificationPlan);
@@ -754,6 +825,7 @@ export function PipelineView({
                 <div>
                   <button
                     type="button"
+                    aria-label="Back to setup step 2"
                     onClick={() => setStep(2)}
                     className="btn-accent"
                   >
