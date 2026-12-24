@@ -16,7 +16,16 @@ import { DEFAULT_MODEL } from '../../shared/specs.ts';
 import type { AiProvider, SearchProcessOutput } from '../../shared/specs.ts';
 import { apiEvaluateVisibility, apiRunAgent } from '../lib/api.ts';
 import type { VisibilityMentionReport } from '../lib/api.ts';
-import { makeId } from '../lib/storage.ts';
+import {
+  clearBusinessProfile,
+  hasBusinessProfileContent,
+  loadBusinessProfile,
+  loadVisibilityLastView,
+  makeId,
+  saveBusinessProfile,
+  saveVisibilityLastView,
+} from '../lib/storage.ts';
+import type { BusinessProfile } from '../lib/storage.ts';
 
 export type BudgetChoice = 'Nothing' | 'Under $50' | '$50 to $500' | 'More than $500';
 
@@ -77,18 +86,36 @@ export function VisibilityCheckView({
 }: {
   onFixForMe: (request: string, domain: string) => void;
 }) {
-  const [step, setStep] = useState<number>(1);
-  const [businessName, setBusinessName] = useState('');
-  const [country, setCountry] = useState('');
-  const [whatSells, setWhatSells] = useState('');
-  const [customers, setCustomers] = useState('');
-  const [website, setWebsite] = useState('');
-  const [topQuestions, setTopQuestions] = useState('');
-  const [channels, setChannels] = useState('');
-  const [budget, setBudget] = useState<BudgetChoice>('Nothing');
-
+  const [savedProfile, setSavedProfile] = useState<BusinessProfile | null>(() => loadBusinessProfile());
   const [history, setHistory] = useState<VisibilityCheckRecord[]>(() => loadVisibilityHistory());
-  const [activeRecord, setActiveRecord] = useState<VisibilityCheckRecord | null>(null);
+  const [activeRecord, setActiveRecord] = useState<VisibilityCheckRecord | null>(() => {
+    const lastView = loadVisibilityLastView();
+    if (lastView.showResult) {
+      const savedHistory = loadVisibilityHistory();
+      if (savedHistory.length > 0) {
+        return savedHistory.find((r) => r.id === lastView.recordId) ?? savedHistory[0];
+      }
+    }
+    return null;
+  });
+  const [step, setStep] = useState<number>(() => {
+    const lastView = loadVisibilityLastView();
+    const savedHistory = loadVisibilityHistory();
+    return lastView.showResult && savedHistory.length > 0 ? 4 : 1;
+  });
+
+  const [businessName, setBusinessName] = useState(() => loadBusinessProfile()?.businessName ?? '');
+  const [country, setCountry] = useState(() => loadBusinessProfile()?.country ?? '');
+  const [whatSells, setWhatSells] = useState(() => loadBusinessProfile()?.whatSells ?? '');
+  const [customers, setCustomers] = useState(() => loadBusinessProfile()?.customers ?? '');
+  const [website, setWebsite] = useState(() => loadBusinessProfile()?.website ?? '');
+  const [topQuestions, setTopQuestions] = useState(() => loadBusinessProfile()?.topQuestions ?? '');
+  const [channels, setChannels] = useState(() => loadBusinessProfile()?.channels ?? '');
+  const [budget, setBudget] = useState<BudgetChoice>(() => loadBusinessProfile()?.budget ?? 'Nothing');
+
+  const [showProfileDetails, setShowProfileDetails] = useState<boolean>(() => !loadBusinessProfile());
+  const [confirmClearSaved, setConfirmClearSaved] = useState(false);
+
   const [busy, setBusy] = useState(false);
   const [busyLabel, setBusyLabel] = useState('');
   const [error, setError] = useState<string | null>(null);
@@ -99,6 +126,65 @@ export function VisibilityCheckView({
   useEffect(() => {
     saveVisibilityHistory(history);
   }, [history]);
+
+  // Guard against ever getting stuck on a missing screen or results step without data
+  useEffect(() => {
+    if ((step === 4 && !activeRecord) || (step !== 1 && step !== 3 && step !== 4)) {
+      setStep(1);
+      saveVisibilityLastView({ showResult: false, recordId: null });
+    }
+  }, [step, activeRecord]);
+
+  const effectiveStep = step === 3 ? 3 : step === 4 && activeRecord ? 4 : 1;
+
+  const persistProfileIfNotExample = (patch: Partial<BusinessProfile>) => {
+    if (isExample) return;
+    const next: BusinessProfile = {
+      businessName,
+      country,
+      website,
+      whatSells,
+      customers,
+      topQuestions,
+      channels,
+      budget,
+      ...patch,
+    };
+    if (hasBusinessProfileContent(next)) {
+      saveBusinessProfile(next);
+      setSavedProfile(next);
+    }
+  };
+
+  const handleFieldChange = (field: keyof BusinessProfile, value: string) => {
+    switch (field) {
+      case 'businessName':
+        setBusinessName(value);
+        break;
+      case 'country':
+        setCountry(value);
+        break;
+      case 'whatSells':
+        setWhatSells(value);
+        break;
+      case 'customers':
+        setCustomers(value);
+        break;
+      case 'website':
+        setWebsite(value);
+        break;
+      case 'topQuestions':
+        setTopQuestions(value);
+        break;
+      case 'channels':
+        setChannels(value);
+        break;
+      case 'budget':
+        setBudget(value as BudgetChoice);
+        break;
+    }
+    persistProfileIfNotExample({ [field]: value } as Partial<BusinessProfile>);
+  };
 
   const parseCustomerQuestions = (raw: string, region: string): string[] => {
     const cleanRegion = region.trim();
@@ -130,6 +216,29 @@ export function VisibilityCheckView({
     setError(null);
     setIsExample(true);
     setExampleBanner('Example filled in. You can change anything before you start.');
+    setShowProfileDetails(true);
+    setConfirmClearSaved(false);
+    setStep(1);
+    saveVisibilityLastView({ showResult: false, recordId: null });
+  };
+
+  const handleBackToSavedDetails = () => {
+    const profile = savedProfile ?? loadBusinessProfile();
+    if (!profile) return;
+    setSavedProfile(profile);
+    setBusinessName(profile.businessName);
+    setCountry(profile.country);
+    setWhatSells(profile.whatSells);
+    setCustomers(profile.customers);
+    setWebsite(profile.website);
+    setTopQuestions(profile.topQuestions);
+    setChannels(profile.channels);
+    setBudget(profile.budget);
+    setError(null);
+    setIsExample(false);
+    setExampleBanner(null);
+    setConfirmClearSaved(false);
+    setShowProfileDetails(false);
     setStep(1);
   };
 
@@ -145,15 +254,27 @@ export function VisibilityCheckView({
     setError(null);
     setIsExample(false);
     setExampleBanner(null);
+    setConfirmClearSaved(false);
+    setShowProfileDetails(true);
+  };
+
+  const handleConfirmClearSaved = () => {
+    clearBusinessProfile();
+    setSavedProfile(null);
+    handleClearForm();
   };
 
   const handleRunCheck = async () => {
     if (!businessName.trim()) {
       setError('Please enter your business name.');
+      setShowProfileDetails(true);
+      setStep(1);
       return;
     }
     if (!whatSells.trim()) {
       setError('Please describe what your startup sells.');
+      setShowProfileDetails(true);
+      setStep(1);
       return;
     }
 
@@ -244,15 +365,31 @@ export function VisibilityCheckView({
 
       setHistory((prev) => [newRecord, ...prev]);
       setActiveRecord(newRecord);
+      saveVisibilityLastView({ showResult: true, recordId: newRecord.id });
       setConfirmationMessage('Done! Visibility check completed successfully.');
       setTimeout(() => setConfirmationMessage(null), 3500);
       setStep(4); // Results view
     } catch (err) {
-      const msg = err instanceof Error && err.message.includes('free checks')
-        ? err.message
-        : 'We couldn’t complete the visibility audit right now. Please check your website address and try again.';
+      const rawMessage = err instanceof Error ? err.message : '';
+      const lower = rawMessage.toLowerCase();
+      let msg: string;
+      if (lower.includes('free checks') || lower.includes('daily limit') || lower.includes('limit reached')) {
+        msg = rawMessage.toLowerCase().includes('free checks')
+          ? rawMessage
+          : 'You have reached today’s daily limit for free checks. Your details are still saved—please try again tomorrow.';
+      } else if (
+        lower.includes('returned nothing') ||
+        lower.includes('no results') ||
+        lower.includes('no findings') ||
+        lower.includes('empty search')
+      ) {
+        msg = 'The search returned nothing for those questions. Your details are still saved—try adjusting your questions and try again.';
+      } else {
+        msg = 'Something went wrong with the search. Your details are still saved. Try again in a minute.';
+      }
       setError(msg);
-      setStep(2);
+      setStep(1);
+      saveVisibilityLastView({ showResult: false, recordId: null });
     } finally {
       setBusy(false);
       setBusyLabel('');
@@ -290,7 +427,7 @@ export function VisibilityCheckView({
             </p>
           </div>
 
-          {(step === 1 || step === 2) && (
+          {effectiveStep === 1 && (
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
@@ -315,7 +452,7 @@ export function VisibilityCheckView({
         </div>
 
         {/* Step tabs / history selector */}
-        {history.length > 0 && step === 1 && (
+        {history.length > 0 && effectiveStep === 1 && (
           <div className="pt-4 border-t border-stone-200 dark:border-stone-800 flex items-center justify-between text-xs">
             <span className="font-semibold text-stone-700 dark:text-stone-300">Past audits ({history.length}):</span>
             <div className="flex flex-wrap gap-2">
@@ -326,6 +463,7 @@ export function VisibilityCheckView({
                   aria-label={`Open past audit for ${rec.input.businessName || rec.input.website || 'Audit'} (${rec.overallScore}%)`}
                   onClick={() => {
                     setActiveRecord(rec);
+                    saveVisibilityLastView({ showResult: true, recordId: rec.id });
                     setStep(4);
                   }}
                   className="px-2.5 py-1 rounded-lg bg-stone-100 dark:bg-stone-800 text-stone-700 dark:text-stone-300 hover:bg-teal-50 hover:text-teal-800 transition-colors font-mono"
@@ -339,8 +477,26 @@ export function VisibilityCheckView({
       </div>
 
       {/* Step 1: The 6 Questions Wizard */}
-      {step === 1 && (
+      {effectiveStep === 1 && (
         <div className="card-rounded p-6 sm:p-8 bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 space-y-6">
+          {error && (
+            <div
+              role="alert"
+              className="p-4 bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800 rounded-xl text-sm text-red-800 dark:text-red-300 flex flex-wrap items-center justify-between gap-3"
+            >
+              <span>{error}</span>
+              <button
+                type="button"
+                aria-label="Try running the visibility check again"
+                onClick={handleRunCheck}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-red-700 hover:bg-red-800 text-white text-xs font-semibold transition-colors shrink-0"
+              >
+                <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Try again</span>
+              </button>
+            </div>
+          )}
+
           <div className="space-y-1">
             <div className="flex flex-wrap items-center gap-2">
               <h2 className="font-display text-xl font-bold text-stone-900 dark:text-stone-100">
@@ -361,85 +517,172 @@ export function VisibilityCheckView({
             <div
               role="status"
               aria-live="polite"
-              className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800 text-amber-900 dark:text-amber-200 text-sm font-medium"
+              className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800 text-amber-900 dark:text-amber-200 text-sm font-medium flex flex-wrap items-center justify-between gap-3"
             >
-              {exampleBanner}
+              <span>{exampleBanner}</span>
+              {savedProfile && (
+                <button
+                  type="button"
+                  aria-label="Back to my saved details"
+                  onClick={handleBackToSavedDetails}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border border-amber-400 dark:border-amber-700 bg-white dark:bg-stone-900 text-amber-900 dark:text-amber-200 hover:bg-amber-100 dark:hover:bg-amber-900/40 transition-colors shrink-0"
+                >
+                  <span>Back to my saved details</span>
+                </button>
+              )}
+            </div>
+          )}
+
+          {savedProfile && !isExample && (
+            <div className="p-4 rounded-xl bg-teal-50/70 dark:bg-teal-950/40 border border-teal-200 dark:border-teal-800 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="space-y-0.5">
+                  <p className="text-sm font-semibold text-teal-950 dark:text-teal-100">
+                    Your saved business: {savedProfile.businessName || 'Unnamed business'}
+                    {savedProfile.website ? `, ${savedProfile.website}` : ''}
+                  </p>
+                  <p className="text-xs text-stone-600 dark:text-stone-400">
+                    Saved only in this browser on this device.
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    aria-label={showProfileDetails ? 'Hide saved business details' : 'Edit saved business details'}
+                    aria-expanded={showProfileDetails}
+                    onClick={() => setShowProfileDetails((prev) => !prev)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border border-teal-300 dark:border-teal-700 bg-white dark:bg-stone-900 text-teal-900 dark:text-teal-200 hover:bg-teal-100/60 dark:hover:bg-teal-900/40 transition-colors"
+                  >
+                    <span>Edit details</span>
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="Clear saved business details"
+                    onClick={() => setConfirmClearSaved(true)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-900 text-stone-700 dark:text-stone-300 hover:bg-stone-50 dark:hover:bg-stone-800 transition-colors"
+                  >
+                    <span>Clear saved details</span>
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="Run check with saved business details"
+                    onClick={handleRunCheck}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg bg-teal-700 hover:bg-teal-800 text-white transition-colors"
+                  >
+                    <span>Run check</span>
+                  </button>
+                </div>
+              </div>
+
+              {confirmClearSaved && (
+                <div
+                  role="alertdialog"
+                  aria-label="Confirm clearing saved business details"
+                  className="p-3 rounded-lg bg-white dark:bg-stone-900 border border-red-200 dark:border-red-800 flex flex-wrap items-center justify-between gap-2 text-xs"
+                >
+                  <span className="text-stone-800 dark:text-stone-200 font-medium">
+                    Remove your saved business details from this browser and empty the form?
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      aria-label="Confirm removing saved details"
+                      onClick={handleConfirmClearSaved}
+                      className="px-3 py-1.5 rounded-lg bg-red-700 hover:bg-red-800 text-white font-semibold transition-colors"
+                    >
+                      Yes, clear saved details
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="Cancel removing saved details"
+                      onClick={() => setConfirmClearSaved(false)}
+                      className="px-3 py-1.5 rounded-lg border border-stone-300 dark:border-stone-700 text-stone-700 dark:text-stone-300 font-semibold hover:bg-stone-50 dark:hover:bg-stone-800 transition-colors"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
           )}
 
           <div className="space-y-5">
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div className="space-y-1.5">
-                <label htmlFor="vis-business-name" className="block text-xs font-semibold text-stone-700 dark:text-stone-300">
-                  Business name <span className="text-red-600">*</span>
-                </label>
-                <input
-                  id="vis-business-name"
-                  type="text"
-                  required
-                  value={businessName}
-                  onChange={(e) => setBusinessName(e.target.value)}
-                  placeholder="e.g. TaskPulse"
-                  className="w-full px-4 py-3 text-base rounded-xl border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-800 text-stone-900 dark:text-stone-100 focus:outline-none focus:border-teal-700"
-                />
-              </div>
+            {(!savedProfile || isExample || showProfileDetails) && (
+              <>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div className="space-y-1.5">
+                    <label htmlFor="vis-business-name" className="block text-xs font-semibold text-stone-700 dark:text-stone-300">
+                      Business name <span className="text-red-600">*</span>
+                    </label>
+                    <input
+                      id="vis-business-name"
+                      type="text"
+                      required
+                      value={businessName}
+                      onChange={(e) => handleFieldChange('businessName', e.target.value)}
+                      placeholder="e.g. TaskPulse"
+                      className="w-full px-4 py-3 text-base rounded-xl border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-800 text-stone-900 dark:text-stone-100 focus:outline-none focus:border-teal-700"
+                    />
+                  </div>
 
-              <div className="space-y-1.5">
-                <label htmlFor="vis-country" className="block text-xs font-semibold text-stone-700 dark:text-stone-300">
-                  Country or region you sell in
-                </label>
-                <input
-                  id="vis-country"
-                  type="text"
-                  value={country}
-                  onChange={(e) => setCountry(e.target.value)}
-                  placeholder="e.g. Canada"
-                  className="w-full px-4 py-3 text-base rounded-xl border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-800 text-stone-900 dark:text-stone-100 focus:outline-none focus:border-teal-700"
-                />
-              </div>
-            </div>
+                  <div className="space-y-1.5">
+                    <label htmlFor="vis-country" className="block text-xs font-semibold text-stone-700 dark:text-stone-300">
+                      Country or region you sell in
+                    </label>
+                    <input
+                      id="vis-country"
+                      type="text"
+                      value={country}
+                      onChange={(e) => handleFieldChange('country', e.target.value)}
+                      placeholder="e.g. Canada"
+                      className="w-full px-4 py-3 text-base rounded-xl border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-800 text-stone-900 dark:text-stone-100 focus:outline-none focus:border-teal-700"
+                    />
+                  </div>
+                </div>
 
-            <div className="space-y-1.5">
-              <label htmlFor="vis-sells" className="block text-xs font-semibold text-stone-700 dark:text-stone-300">
-                1. What does your startup sell?
-              </label>
-              <input
-                id="vis-sells"
-                type="text"
-                value={whatSells}
-                onChange={(e) => setWhatSells(e.target.value)}
-                placeholder="e.g. Simple Kanban project management software"
-                className="w-full px-4 py-3 text-base rounded-xl border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-800 text-stone-900 dark:text-stone-100 focus:outline-none focus:border-teal-700"
-              />
-            </div>
+                <div className="space-y-1.5">
+                  <label htmlFor="vis-sells" className="block text-xs font-semibold text-stone-700 dark:text-stone-300">
+                    1. What does your startup sell?
+                  </label>
+                  <input
+                    id="vis-sells"
+                    type="text"
+                    value={whatSells}
+                    onChange={(e) => handleFieldChange('whatSells', e.target.value)}
+                    placeholder="e.g. Simple Kanban project management software"
+                    className="w-full px-4 py-3 text-base rounded-xl border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-800 text-stone-900 dark:text-stone-100 focus:outline-none focus:border-teal-700"
+                  />
+                </div>
 
-            <div className="space-y-1.5">
-              <label htmlFor="vis-customers" className="block text-xs font-semibold text-stone-700 dark:text-stone-300">
-                2. Who are your customers?
-              </label>
-              <input
-                id="vis-customers"
-                type="text"
-                value={customers}
-                onChange={(e) => setCustomers(e.target.value)}
-                placeholder="e.g. Early-stage founders and remote engineering leads"
-                className="w-full px-4 py-3 text-base rounded-xl border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-800 text-stone-900 dark:text-stone-100 focus:outline-none focus:border-teal-700"
-              />
-            </div>
+                <div className="space-y-1.5">
+                  <label htmlFor="vis-customers" className="block text-xs font-semibold text-stone-700 dark:text-stone-300">
+                    2. Who are your customers?
+                  </label>
+                  <input
+                    id="vis-customers"
+                    type="text"
+                    value={customers}
+                    onChange={(e) => handleFieldChange('customers', e.target.value)}
+                    placeholder="e.g. Early-stage founders and remote engineering leads"
+                    className="w-full px-4 py-3 text-base rounded-xl border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-800 text-stone-900 dark:text-stone-100 focus:outline-none focus:border-teal-700"
+                  />
+                </div>
 
-            <div className="space-y-1.5">
-              <label htmlFor="vis-website" className="block text-xs font-semibold text-stone-700 dark:text-stone-300">
-                3. What is your website address? (optional)
-              </label>
-              <input
-                id="vis-website"
-                type="text"
-                value={website}
-                onChange={(e) => setWebsite(e.target.value)}
-                placeholder="e.g. taskpulse.io"
-                className="w-full px-4 py-3 text-base rounded-xl border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-800 text-stone-900 dark:text-stone-100 focus:outline-none focus:border-teal-700 font-mono text-sm"
-              />
-            </div>
+                <div className="space-y-1.5">
+                  <label htmlFor="vis-website" className="block text-xs font-semibold text-stone-700 dark:text-stone-300">
+                    3. What is your website address? (optional)
+                  </label>
+                  <input
+                    id="vis-website"
+                    type="text"
+                    value={website}
+                    onChange={(e) => handleFieldChange('website', e.target.value)}
+                    placeholder="e.g. taskpulse.io"
+                    className="w-full px-4 py-3 text-base rounded-xl border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-800 text-stone-900 dark:text-stone-100 focus:outline-none focus:border-teal-700 font-mono text-sm"
+                  />
+                </div>
+              </>
+            )}
 
             <div className="space-y-1.5">
               <label htmlFor="vis-questions" className="block text-xs font-semibold text-stone-700 dark:text-stone-300">
@@ -449,56 +692,58 @@ export function VisibilityCheckView({
                 id="vis-questions"
                 rows={3}
                 value={topQuestions}
-                onChange={(e) => setTopQuestions(e.target.value)}
+                onChange={(e) => handleFieldChange('topQuestions', e.target.value)}
                 placeholder={'where can I buy nano silver\nbest nano silver brand in Canada\nis nano silver safe for skin care'}
                 className="w-full px-4 py-3 text-sm rounded-xl border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-800 text-stone-900 dark:text-stone-100 focus:outline-none focus:border-teal-700 resize-y"
               />
             </div>
 
-            <div className="space-y-1.5">
-              <label htmlFor="vis-channels" className="block text-xs font-semibold text-stone-700 dark:text-stone-300">
-                5. Where do you promote yourself today?
-              </label>
-              <input
-                id="vis-channels"
-                type="text"
-                value={channels}
-                onChange={(e) => setChannels(e.target.value)}
-                placeholder="e.g. Product Hunt, Twitter/X, GitHub"
-                className="w-full px-4 py-3 text-base rounded-xl border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-800 text-stone-900 dark:text-stone-100 focus:outline-none focus:border-teal-700"
-              />
-            </div>
+            {(!savedProfile || isExample || showProfileDetails) && (
+              <>
+                <div className="space-y-1.5">
+                  <label htmlFor="vis-channels" className="block text-xs font-semibold text-stone-700 dark:text-stone-300">
+                    5. Where do you promote yourself today?
+                  </label>
+                  <input
+                    id="vis-channels"
+                    type="text"
+                    value={channels}
+                    onChange={(e) => handleFieldChange('channels', e.target.value)}
+                    placeholder="e.g. Product Hunt, Twitter/X, GitHub"
+                    className="w-full px-4 py-3 text-base rounded-xl border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-800 text-stone-900 dark:text-stone-100 focus:outline-none focus:border-teal-700"
+                  />
+                </div>
 
-            <div className="space-y-2">
-              <label className="block text-xs font-semibold text-stone-700 dark:text-stone-300">
-                6. What is your monthly marketing budget?
-              </label>
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                {(['Nothing', 'Under $50', '$50 to $500', 'More than $500'] as BudgetChoice[]).map((b) => (
-                  <button
-                    key={b}
-                    type="button"
-                    aria-label={`Set monthly marketing budget to ${b}`}
-                    aria-pressed={budget === b}
-                    onClick={() => setBudget(b)}
-                    className={`px-4 py-3 text-xs sm:text-sm font-semibold rounded-xl border transition-all ${
-                      budget === b
-                        ? 'border-teal-700 bg-teal-50 dark:bg-teal-950/60 text-teal-800 dark:text-teal-300 shadow-xs'
-                        : 'border-stone-300 dark:border-stone-700 text-stone-700 dark:text-stone-300 bg-white dark:bg-stone-800 hover:border-stone-400'
-                    }`}
-                  >
-                    {b}
-                  </button>
-                ))}
-              </div>
-            </div>
+                <div className="space-y-2">
+                  <label className="block text-xs font-semibold text-stone-700 dark:text-stone-300">
+                    6. What is your monthly marketing budget?
+                  </label>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                    {(['Nothing', 'Under $50', '$50 to $500', 'More than $500'] as BudgetChoice[]).map((b) => (
+                      <button
+                        key={b}
+                        type="button"
+                        aria-label={`Set monthly marketing budget to ${b}`}
+                        aria-pressed={budget === b}
+                        onClick={() => handleFieldChange('budget', b)}
+                        className={`px-4 py-3 text-xs sm:text-sm font-semibold rounded-xl border transition-all ${
+                          budget === b
+                            ? 'border-teal-700 bg-teal-50 dark:bg-teal-950/60 text-teal-800 dark:text-teal-300 shadow-xs'
+                            : 'border-stone-300 dark:border-stone-700 text-stone-700 dark:text-stone-300 bg-white dark:bg-stone-800 hover:border-stone-400'
+                        }`}
+                      >
+                        {b}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <p className="text-xs text-stone-500 dark:text-stone-400">
+                  Saved only in this browser on this device.
+                </p>
+              </>
+            )}
           </div>
-
-          {error && (
-            <div className="p-4 bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800 rounded-xl text-sm text-red-800 dark:text-red-300">
-              {error}
-            </div>
-          )}
 
           <div className="pt-4 flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-2">
@@ -536,7 +781,7 @@ export function VisibilityCheckView({
       )}
 
       {/* Step 3: Working on it */}
-      {step === 3 && (
+      {effectiveStep === 3 && (
         <div className="card-rounded p-16 text-center space-y-6 bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800">
           <div className="w-16 h-16 rounded-2xl bg-teal-50 dark:bg-teal-950/60 text-teal-700 dark:text-teal-400 flex items-center justify-center mx-auto shadow-sm">
             <Loader2 className="w-8 h-8 animate-spin" />
@@ -553,7 +798,7 @@ export function VisibilityCheckView({
       )}
 
       {/* Step 4: Scorecard & Results */}
-      {step === 4 && activeRecord && (
+      {effectiveStep === 4 && activeRecord && (
         <div className="space-y-6">
           {confirmationMessage && (
             <div className="p-4 rounded-xl bg-teal-50 dark:bg-teal-950/80 border border-teal-200 dark:border-teal-800 text-teal-800 dark:text-teal-300 text-sm font-semibold">
@@ -595,11 +840,14 @@ export function VisibilityCheckView({
                 <button
                   type="button"
                   aria-label="Start a new visibility check"
-                  onClick={() => setStep(1)}
+                  onClick={() => {
+                    setStep(1);
+                    saveVisibilityLastView({ showResult: false, recordId: null });
+                  }}
                   className="inline-flex items-center gap-1.5 px-4 py-2.5 text-xs font-semibold rounded-xl bg-teal-700 hover:bg-teal-800 text-white transition-colors"
                 >
                   <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>New check</span>
+                  <span>Start a new check</span>
                 </button>
               </div>
             </div>

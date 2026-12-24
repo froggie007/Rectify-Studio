@@ -7,7 +7,25 @@ const KEYS = {
   customEvals: 'rectify_studio.custom_evals.v1',
   evalResults: 'rectify_studio.eval_results.v1',
   compareResults: 'rectify_studio.compare_results.v1',
+  businessProfile: 'rectify_studio.business_profile.v1',
+  visibilityLastView: 'rectify_studio.visibility_last_view.v1',
 };
+
+export interface BusinessProfile {
+  businessName: string;
+  country: string;
+  website: string;
+  whatSells: string;
+  customers: string;
+  topQuestions: string;
+  channels: string;
+  budget: 'Nothing' | 'Under $50' | '$50 to $500' | 'More than $500';
+}
+
+export interface VisibilityLastView {
+  showResult: boolean;
+  recordId: string | null;
+}
 
 function readJson<T>(key: string, fallback: T): T {
   try {
@@ -25,6 +43,75 @@ function writeJson<T>(key: string, value: T): void {
   } catch {
     // Ignore storage quota errors silently
   }
+}
+
+function removeKey(key: string): void {
+  try {
+    window.localStorage.removeItem(key);
+  } catch {
+    // Ignore storage errors silently
+  }
+}
+
+export function hasBusinessProfileContent(profile: BusinessProfile | null): boolean {
+  if (!profile) return false;
+  return Boolean(
+    profile.businessName.trim() ||
+      profile.country.trim() ||
+      profile.website.trim() ||
+      profile.whatSells.trim() ||
+      profile.customers.trim() ||
+      profile.topQuestions.trim() ||
+      profile.channels.trim()
+  );
+}
+
+export function loadBusinessProfile(): BusinessProfile | null {
+  const data = readJson<Partial<BusinessProfile> | null>(KEYS.businessProfile, null);
+  if (!data || typeof data !== 'object') return null;
+  const profile: BusinessProfile = {
+    businessName: typeof data.businessName === 'string' ? data.businessName : '',
+    country: typeof data.country === 'string' ? data.country : '',
+    website: typeof data.website === 'string' ? data.website : '',
+    whatSells: typeof data.whatSells === 'string' ? data.whatSells : '',
+    customers: typeof data.customers === 'string' ? data.customers : '',
+    topQuestions: typeof data.topQuestions === 'string' ? data.topQuestions : '',
+    channels: typeof data.channels === 'string' ? data.channels : '',
+    budget:
+      data.budget === 'Nothing' ||
+      data.budget === 'Under $50' ||
+      data.budget === '$50 to $500' ||
+      data.budget === 'More than $500'
+        ? data.budget
+        : 'Nothing',
+  };
+  return hasBusinessProfileContent(profile) ? profile : null;
+}
+
+export function saveBusinessProfile(profile: BusinessProfile): void {
+  if (!hasBusinessProfileContent(profile)) {
+    return;
+  }
+  writeJson(KEYS.businessProfile, profile);
+}
+
+export function clearBusinessProfile(): void {
+  removeKey(KEYS.businessProfile);
+}
+
+export function loadVisibilityLastView(): VisibilityLastView {
+  const data = readJson<Partial<VisibilityLastView> | null>(KEYS.visibilityLastView, null);
+  if (!data || typeof data !== 'object') {
+    return { showResult: false, recordId: null };
+  }
+  return {
+    showResult: Boolean(data.showResult),
+    recordId: typeof data.recordId === 'string' ? data.recordId : null,
+  };
+}
+
+export function saveVisibilityLastView(view: VisibilityLastView): void {
+  writeJson(KEYS.visibilityLastView, view);
 }
 
 export function loadRuns(): PipelineRun[] {

@@ -30,7 +30,37 @@ import type {
   SearchProcessOutput,
 } from '../../shared/specs.ts';
 import { apiRunAgent } from '../lib/api.ts';
-import { makeId } from '../lib/storage.ts';
+import {
+  hasBusinessProfileContent,
+  loadBusinessProfile,
+  makeId,
+  saveBusinessProfile,
+} from '../lib/storage.ts';
+import type { BusinessProfile } from '../lib/storage.ts';
+
+function safeGet(key: string): string {
+  try {
+    return window.localStorage.getItem(key) || '';
+  } catch {
+    return '';
+  }
+}
+
+function safeSet(key: string, value: string): void {
+  try {
+    window.localStorage.setItem(key, value);
+  } catch {
+    // Ignore storage errors silently
+  }
+}
+
+function safeRemove(key: string): void {
+  try {
+    window.localStorage.removeItem(key);
+  } catch {
+    // Ignore storage errors silently
+  }
+}
 
 type GoalType = 'recommend' | 'fix' | 'research';
 
@@ -57,22 +87,26 @@ export function PipelineView({
   onOpenApprovals: () => void;
   onOpenPreview?: (id: string) => void;
 }) {
+  const [savedProfile, setSavedProfile] = useState<BusinessProfile | null>(() => loadBusinessProfile());
+
   // Step navigation (1 to 5)
   const [step, setStep] = useState<number>(() => {
-    const saved = localStorage.getItem('rectify_wizard_step');
-    return saved ? parseInt(saved, 10) : 1;
+    const saved = safeGet('rectify_wizard_step');
+    const parsed = saved ? parseInt(saved, 10) : 1;
+    return parsed >= 1 && parsed <= 5 ? parsed : 1;
   });
 
   const [goal, setGoal] = useState<GoalType>(() => {
-    return (localStorage.getItem('rectify_wizard_goal') as GoalType) || 'recommend';
+    const saved = safeGet('rectify_wizard_goal') as GoalType;
+    return saved === 'recommend' || saved === 'fix' || saved === 'research' ? saved : 'recommend';
   });
 
-  const [companyName, setCompanyName] = useState(() => localStorage.getItem('rectify_wizard_company') || '');
-  const [targetDomain, setTargetDomain] = useState(() => localStorage.getItem('rectify_wizard_domain') || '');
-  const [whatYouOffer, setWhatYouOffer] = useState(() => localStorage.getItem('rectify_wizard_offer') || '');
-  const [whoIsItFor, setWhoIsItFor] = useState(() => localStorage.getItem('rectify_wizard_aud') || '');
-  const [goalDetail, setGoalDetail] = useState(() => localStorage.getItem('rectify_wizard_detail') || '');
-  const [existingContent, setExistingContent] = useState(() => localStorage.getItem('rectify_wizard_existing') || '');
+  const [companyName, setCompanyName] = useState(() => loadBusinessProfile()?.businessName || safeGet('rectify_wizard_company'));
+  const [targetDomain, setTargetDomain] = useState(() => loadBusinessProfile()?.website || safeGet('rectify_wizard_domain'));
+  const [whatYouOffer, setWhatYouOffer] = useState(() => loadBusinessProfile()?.whatSells || safeGet('rectify_wizard_offer'));
+  const [whoIsItFor, setWhoIsItFor] = useState(() => loadBusinessProfile()?.customers || safeGet('rectify_wizard_aud'));
+  const [goalDetail, setGoalDetail] = useState(() => safeGet('rectify_wizard_detail'));
+  const [existingContent, setExistingContent] = useState(() => safeGet('rectify_wizard_existing'));
 
   // Advanced options (closed by default)
   const [showAdvanced, setShowAdvanced] = useState(false);
@@ -87,17 +121,38 @@ export function PipelineView({
   const [isExample, setIsExample] = useState(false);
   const [exampleBanner, setExampleBanner] = useState<string | null>(null);
 
-  // Persist wizard progress
+  // Persist wizard progress safely (skip overwriting fields while viewing example data)
   useEffect(() => {
-    localStorage.setItem('rectify_wizard_step', String(step));
-    localStorage.setItem('rectify_wizard_goal', goal);
-    localStorage.setItem('rectify_wizard_company', companyName);
-    localStorage.setItem('rectify_wizard_domain', targetDomain);
-    localStorage.setItem('rectify_wizard_offer', whatYouOffer);
-    localStorage.setItem('rectify_wizard_aud', whoIsItFor);
-    localStorage.setItem('rectify_wizard_detail', goalDetail);
-    localStorage.setItem('rectify_wizard_existing', existingContent);
-  }, [step, goal, companyName, targetDomain, whatYouOffer, whoIsItFor, goalDetail, existingContent]);
+    safeSet('rectify_wizard_step', String(step));
+    if (isExample) return;
+    safeSet('rectify_wizard_goal', goal);
+    safeSet('rectify_wizard_company', companyName);
+    safeSet('rectify_wizard_domain', targetDomain);
+    safeSet('rectify_wizard_offer', whatYouOffer);
+    safeSet('rectify_wizard_aud', whoIsItFor);
+    safeSet('rectify_wizard_detail', goalDetail);
+    safeSet('rectify_wizard_existing', existingContent);
+  }, [step, goal, companyName, targetDomain, whatYouOffer, whoIsItFor, goalDetail, existingContent, isExample]);
+
+  const syncSharedProfile = (patch: Partial<Pick<BusinessProfile, 'businessName' | 'website' | 'whatSells' | 'customers'>>) => {
+    if (isExample) return;
+    const base = loadBusinessProfile() ?? savedProfile;
+    const next: BusinessProfile = {
+      businessName: base?.businessName ?? companyName,
+      country: base?.country ?? '',
+      website: base?.website ?? targetDomain,
+      whatSells: base?.whatSells ?? whatYouOffer,
+      customers: base?.customers ?? whoIsItFor,
+      topQuestions: base?.topQuestions ?? '',
+      channels: base?.channels ?? '',
+      budget: base?.budget ?? 'Nothing',
+      ...patch,
+    };
+    if (hasBusinessProfileContent(next)) {
+      saveBusinessProfile(next);
+      setSavedProfile(next);
+    }
+  };
 
   const activeRun = runs.find((r) => r.id === activeRunId) ?? null;
 
@@ -115,6 +170,20 @@ export function PipelineView({
     setStep(2);
   };
 
+  const handleBackToSavedDetails = () => {
+    const profile = savedProfile ?? loadBusinessProfile();
+    if (!profile) return;
+    setSavedProfile(profile);
+    setCompanyName(profile.businessName);
+    setTargetDomain(profile.website);
+    setWhatYouOffer(profile.whatSells);
+    setWhoIsItFor(profile.customers);
+    setError(null);
+    setIsExample(false);
+    setExampleBanner(null);
+    setStep(2);
+  };
+
   const handleClearForm = () => {
     setGoal('recommend');
     setCompanyName('');
@@ -126,13 +195,13 @@ export function PipelineView({
     setError(null);
     setIsExample(false);
     setExampleBanner(null);
-    localStorage.removeItem('rectify_wizard_goal');
-    localStorage.removeItem('rectify_wizard_company');
-    localStorage.removeItem('rectify_wizard_domain');
-    localStorage.removeItem('rectify_wizard_offer');
-    localStorage.removeItem('rectify_wizard_aud');
-    localStorage.removeItem('rectify_wizard_detail');
-    localStorage.removeItem('rectify_wizard_existing');
+    safeRemove('rectify_wizard_goal');
+    safeRemove('rectify_wizard_company');
+    safeRemove('rectify_wizard_domain');
+    safeRemove('rectify_wizard_offer');
+    safeRemove('rectify_wizard_aud');
+    safeRemove('rectify_wizard_detail');
+    safeRemove('rectify_wizard_existing');
   };
 
   const handleStartWorkflow = async () => {
@@ -276,14 +345,14 @@ export function PipelineView({
     setExistingContent('');
     setIsExample(false);
     setExampleBanner(null);
-    localStorage.removeItem('rectify_wizard_step');
-    localStorage.removeItem('rectify_wizard_goal');
-    localStorage.removeItem('rectify_wizard_company');
-    localStorage.removeItem('rectify_wizard_domain');
-    localStorage.removeItem('rectify_wizard_offer');
-    localStorage.removeItem('rectify_wizard_aud');
-    localStorage.removeItem('rectify_wizard_detail');
-    localStorage.removeItem('rectify_wizard_existing');
+    safeRemove('rectify_wizard_step');
+    safeRemove('rectify_wizard_goal');
+    safeRemove('rectify_wizard_company');
+    safeRemove('rectify_wizard_domain');
+    safeRemove('rectify_wizard_offer');
+    safeRemove('rectify_wizard_aud');
+    safeRemove('rectify_wizard_detail');
+    safeRemove('rectify_wizard_existing');
   };
 
   return (
@@ -339,9 +408,19 @@ export function PipelineView({
           <div
             role="status"
             aria-live="polite"
-            className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800 text-amber-900 dark:text-amber-200 text-sm font-medium"
+            className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800 text-amber-900 dark:text-amber-200 text-sm font-medium flex flex-wrap items-center justify-between gap-3"
           >
-            {exampleBanner}
+            <span>{exampleBanner}</span>
+            {savedProfile && (
+              <button
+                type="button"
+                aria-label="Back to my saved details"
+                onClick={handleBackToSavedDetails}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border border-amber-400 dark:border-amber-700 bg-white dark:bg-stone-900 text-amber-900 dark:text-amber-200 hover:bg-amber-100 dark:hover:bg-amber-900/40 transition-colors shrink-0"
+              >
+                <span>Back to my saved details</span>
+              </button>
+            )}
           </div>
         )}
 
@@ -444,7 +523,11 @@ export function PipelineView({
                   id="company-name"
                   type="text"
                   value={companyName}
-                  onChange={(e) => setCompanyName(e.target.value)}
+                  onChange={(e) => {
+                    const value = e.target.value;
+                    setCompanyName(value);
+                    syncSharedProfile({ businessName: value });
+                  }}
                   placeholder="e.g. TaskPulse"
                   className="w-full px-4 py-3 text-base rounded-xl border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-800 text-stone-900 dark:text-stone-100 focus:outline-none focus:border-teal-700"
                 />
@@ -458,7 +541,11 @@ export function PipelineView({
                   id="target-domain"
                   type="text"
                   value={targetDomain}
-                  onChange={(e) => setTargetDomain(e.target.value)}
+                  onChange={(e) => {
+                    const value = e.target.value;
+                    setTargetDomain(value);
+                    syncSharedProfile({ website: value });
+                  }}
                   placeholder="e.g. taskpulse.io"
                   className="w-full px-4 py-3 text-base rounded-xl border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-800 text-stone-900 dark:text-stone-100 focus:outline-none focus:border-teal-700 font-mono text-sm"
                 />
@@ -473,7 +560,11 @@ export function PipelineView({
                 id="what-you-offer"
                 type="text"
                 value={whatYouOffer}
-                onChange={(e) => setWhatYouOffer(e.target.value)}
+                onChange={(e) => {
+                  const value = e.target.value;
+                  setWhatYouOffer(value);
+                  syncSharedProfile({ whatSells: value });
+                }}
                 placeholder="e.g. Simple Kanban project management software for remote startup teams"
                 className="w-full px-4 py-3 text-base rounded-xl border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-800 text-stone-900 dark:text-stone-100 focus:outline-none focus:border-teal-700"
               />
@@ -487,7 +578,11 @@ export function PipelineView({
                 id="who-is-it-for"
                 type="text"
                 value={whoIsItFor}
-                onChange={(e) => setWhoIsItFor(e.target.value)}
+                onChange={(e) => {
+                  const value = e.target.value;
+                  setWhoIsItFor(value);
+                  syncSharedProfile({ customers: value });
+                }}
                 placeholder="e.g. Early-stage founders and remote engineering leads"
                 className="w-full px-4 py-3 text-base rounded-xl border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-800 text-stone-900 dark:text-stone-100 focus:outline-none focus:border-teal-700"
               />
@@ -506,6 +601,10 @@ export function PipelineView({
                 className="w-full px-4 py-3 text-base rounded-xl border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-800 text-stone-900 dark:text-stone-100 focus:outline-none focus:border-teal-700 resize-y"
               />
             </div>
+
+            <p className="text-xs text-stone-500 dark:text-stone-400">
+              Saved only in this browser on this device.
+            </p>
 
             <div className="pt-4 flex items-center justify-between">
               <button
