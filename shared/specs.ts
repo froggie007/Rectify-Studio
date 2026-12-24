@@ -129,6 +129,7 @@ RULES:
   and include recommended_search_queries instead of actions.
 - Keep proposed content factual, structured, and directly answer-shaped
   (clear question, direct answer, supporting detail, citations).
+- For every question in a page, write the answer in the first one or two plain sentences (about 40 words or less), in a natural spoken style, then add supporting detail below. Phrase each question the way a real person would ask it. Keep all question and answer text visible on the page.
 - Do not contradict a high-confidence finding; if existing_content conflicts with a finding,
   emit a "rectify_claim" action describing the correction.
 
@@ -156,7 +157,7 @@ LOCAL PAGES RULES (apply ONLY when local_pages_request is present in the input):
   3. A short direct answer starting with "Yes, we serve [town]..."
   4. Services (## Services)
   5. Service area (## Service Area)
-  6. 3 local questions and answers (## Local Questions and Answers, each question as ### ...)
+  6. 3 local questions and answers (## Local Questions and Answers, each question as ### ... phrased the way a real person asks it and including the town name). Start each answer with a direct, plain spoken answer in the first one or two sentences (about 40 words or less), then add supporting detail below. Keep all question and answer text visible on the page.
   7. A clear call to action (## Get in Touch) using only the contact details from the business profile.
 - Never fabricate AggregateRating, star ratings, or customer reviews. Only include a customer review quote when the owner supplied a real quote with a source in local_details.
 

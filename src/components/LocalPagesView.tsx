@@ -39,10 +39,12 @@ import {
 import type { BusinessProfile, LocalTownEntry } from '../lib/storage.ts';
 import {
   LOCAL_PAGES_PUBLISHING_TIP,
+  LOCAL_PAGES_TRACKING_TIP,
   MAX_LOCAL_TOWNS,
   buildFullHtmlDocument,
   buildPlainPageText,
   buildWordPressHtmlSnippet,
+  checkVoiceReadiness,
   chunkTowns,
   countRequiredSearchRuns,
   downloadHtmlFile,
@@ -120,6 +122,7 @@ export function LocalPagesView({
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [includeFaqMarkup, setIncludeFaqMarkup] = useState(false);
 
   const [pendingWriteFallback, setPendingWriteFallback] = useState<{
     handoff: Record<string, unknown>;
@@ -528,6 +531,7 @@ export function LocalPagesView({
       content: draft.content,
       citations: draft.citations,
       meta: draft.meta,
+      includeFaqMarkup,
     });
     await navigator.clipboard.writeText(html);
     flashCopied(`wp-${draft.id}`);
@@ -539,6 +543,7 @@ export function LocalPagesView({
       content: draft.content,
       citations: draft.citations,
       meta: draft.meta,
+      includeFaqMarkup,
     });
     const filename = slugifyFilename(`${draft.meta.service}-${draft.meta.town}-${draft.meta.province}`);
     downloadHtmlFile(filename, fullHtml);
@@ -578,8 +583,13 @@ export function LocalPagesView({
           </p>
         </div>
 
-        <div className="p-3.5 rounded-xl bg-teal-50/70 dark:bg-teal-950/40 border border-teal-200 dark:border-teal-800 text-xs text-teal-900 dark:text-teal-200 leading-relaxed">
-          <strong>Tip:</strong> {LOCAL_PAGES_PUBLISHING_TIP}
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+          <div className="p-3.5 rounded-xl bg-teal-50/70 dark:bg-teal-950/40 border border-teal-200 dark:border-teal-800 text-xs text-teal-900 dark:text-teal-200 leading-relaxed">
+            <strong>Tip:</strong> {LOCAL_PAGES_PUBLISHING_TIP}
+          </div>
+          <div className="p-3.5 rounded-xl bg-stone-50 dark:bg-stone-800/60 border border-stone-200 dark:border-stone-700 text-xs text-stone-700 dark:text-stone-300 leading-relaxed">
+            <strong>How to track it:</strong> {LOCAL_PAGES_TRACKING_TIP}
+          </div>
         </div>
 
         {puterNotConnected && (
@@ -995,6 +1005,60 @@ export function LocalPagesView({
                   }
                   className="w-full p-4 rounded-xl border border-stone-300 dark:border-stone-700 bg-stone-50 dark:bg-stone-800/60 text-xs font-mono text-stone-800 dark:text-stone-200 leading-relaxed"
                 />
+
+                {(() => {
+                  const voiceChecks = checkVoiceReadiness(draft.content, { town: draft.meta.town });
+                  if (voiceChecks.length === 0) return null;
+                  return (
+                    <div className="p-4 rounded-xl bg-stone-50 dark:bg-stone-800/40 border border-stone-200 dark:border-stone-700 space-y-2.5 text-xs">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-bold text-stone-900 dark:text-stone-100">
+                          Voice-ready check
+                        </span>
+                        <span className="text-[11px] text-stone-600 dark:text-stone-400">
+                          A good habit for spoken answers
+                        </span>
+                      </div>
+                      <div className="space-y-2">
+                        {voiceChecks.map((check, idx) => (
+                          <div key={idx} className="p-2.5 rounded-lg bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-700 space-y-1.5">
+                            <p className="font-semibold text-stone-800 dark:text-stone-200">{check.question}</p>
+                            <div className="flex flex-wrap gap-x-4 gap-y-1 text-[11px]">
+                              <span className={check.startsDirectly ? 'text-teal-700 dark:text-teal-300 font-semibold' : 'text-amber-700 dark:text-amber-300 font-semibold'}>
+                                {check.startsDirectly ? 'Yes' : 'Needs tweak'}: Starts directly
+                              </span>
+                              <span className={check.shortEnough ? 'text-teal-700 dark:text-teal-300 font-semibold' : 'text-amber-700 dark:text-amber-300 font-semibold'}>
+                                {check.shortEnough ? 'Yes' : 'Needs tweak'}: Short enough ({check.openingWords} words)
+                              </span>
+                              {check.namesTown !== null && (
+                                <span className={check.namesTown ? 'text-teal-700 dark:text-teal-300 font-semibold' : 'text-amber-700 dark:text-amber-300 font-semibold'}>
+                                  {check.namesTown ? 'Yes' : 'Needs tweak'}: Names {draft.meta.town}
+                                </span>
+                              )}
+                            </div>
+                            {check.tips.length > 0 && (
+                              <ul className="list-disc list-inside text-[11px] text-stone-600 dark:text-stone-400 space-y-0.5">
+                                {check.tips.map((tip, tIdx) => (
+                                  <li key={tIdx}>{tip}</li>
+                                ))}
+                              </ul>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  );
+                })()}
+
+                <label className="flex items-start gap-2 text-xs text-stone-700 dark:text-stone-300 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={includeFaqMarkup}
+                    onChange={(e) => setIncludeFaqMarkup(e.target.checked)}
+                    className="mt-0.5 accent-teal-700"
+                  />
+                  <span>Include FAQ markup (does not show in Google results anymore, harmless)</span>
+                </label>
 
                 {draft.citations.length > 0 && (
                   <p className="text-xs text-stone-600 dark:text-stone-400">

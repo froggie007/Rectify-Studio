@@ -17,11 +17,14 @@ import {
 } from 'lucide-react';
 import type { ApprovalRecord, ApprovalState, LocalPageMeta, PipelineRun, RectificationAction } from '../../shared/specs.ts';
 import {
+  buildFaqPageJsonLd,
   buildFullHtmlDocument,
   buildLocalBusinessJsonLd,
   buildPlainPageText,
   buildWordPressHtmlSnippet,
+  checkVoiceReadiness,
   downloadHtmlFile,
+  extractQaPairs,
   shareOrCopyText,
   slugifyFilename,
 } from '../lib/localPages.ts';
@@ -102,6 +105,7 @@ export function PreviewView({
   const [showTechDetails, setShowTechDetails] = useState(false);
   const [copied, setCopied] = useState(false);
   const [showHelpTip, setShowHelpTip] = useState<string | null>(null);
+  const [includeFaqMarkup, setIncludeFaqMarkup] = useState(false);
 
   const currentItem = allItems.find((i) => i.id === selectedId) ?? allItems[0] ?? null;
 
@@ -221,6 +225,7 @@ export function PreviewView({
                       content: currentItem.content,
                       citations: currentItem.citations,
                       meta: currentItem.localPage!,
+                      includeFaqMarkup,
                     })
                   )
                 }
@@ -237,6 +242,7 @@ export function PreviewView({
                     content: currentItem.content,
                     citations: currentItem.citations,
                     meta: currentItem.localPage!,
+                    includeFaqMarkup,
                   });
                   const file = slugifyFilename(
                     `${currentItem.localPage!.service}-${currentItem.localPage!.town}-${currentItem.localPage!.province}`
@@ -421,6 +427,53 @@ export function PreviewView({
                 </div>
               )}
             </div>
+
+            {(() => {
+              const voiceChecks = checkVoiceReadiness(currentItem.content, {
+                town: currentItem.localPage?.town,
+                fallbackQuestion: currentItem.title,
+              });
+              if (voiceChecks.length === 0) return null;
+              return (
+                <div className="p-4 rounded-xl bg-white dark:bg-stone-800/80 border border-stone-200 dark:border-stone-700 space-y-2.5 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-bold text-stone-900 dark:text-stone-100">
+                      Voice-ready check
+                    </span>
+                    <span className="text-[11px] text-stone-600 dark:text-stone-400">
+                      A good habit for spoken answers
+                    </span>
+                  </div>
+                  <div className="space-y-2">
+                    {voiceChecks.map((check, idx) => (
+                      <div key={idx} className="p-2.5 rounded-lg bg-stone-50 dark:bg-stone-900 border border-stone-200 dark:border-stone-700 space-y-1.5">
+                        <p className="font-semibold text-stone-800 dark:text-stone-200">{check.question}</p>
+                        <div className="flex flex-wrap gap-x-4 gap-y-1 text-[11px]">
+                          <span className={check.startsDirectly ? 'text-teal-700 dark:text-teal-300 font-semibold' : 'text-amber-700 dark:text-amber-300 font-semibold'}>
+                            {check.startsDirectly ? 'Yes' : 'Needs tweak'}: Starts directly
+                          </span>
+                          <span className={check.shortEnough ? 'text-teal-700 dark:text-teal-300 font-semibold' : 'text-amber-700 dark:text-amber-300 font-semibold'}>
+                            {check.shortEnough ? 'Yes' : 'Needs tweak'}: Short enough ({check.openingWords} words)
+                          </span>
+                          {check.namesTown !== null && (
+                            <span className={check.namesTown ? 'text-teal-700 dark:text-teal-300 font-semibold' : 'text-amber-700 dark:text-amber-300 font-semibold'}>
+                              {check.namesTown ? 'Yes' : 'Needs tweak'}: Names {currentItem.localPage?.town}
+                            </span>
+                          )}
+                        </div>
+                        {check.tips.length > 0 && (
+                          <ul className="list-disc list-inside text-[11px] text-stone-600 dark:text-stone-400 space-y-0.5">
+                            {check.tips.map((tip, tIdx) => (
+                              <li key={tIdx}>{tip}</li>
+                            ))}
+                          </ul>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              );
+            })()}
           </div>
         )}
 
@@ -435,12 +488,31 @@ export function PreviewView({
                 Search Engine Optimization Metadata
               </h3>
               <p className="text-sm text-stone-600 dark:text-stone-400 leading-relaxed">
-                This structured snippet is proposed by Rectify Studio to ensure search crawlers and AI answer engines index your question, direct answer, and citations correctly.
+                This markup gives search engines and tools clear machine-readable labels for your business name, area served, and page details. It does not guarantee special listings, and FAQ markup no longer shows expandable FAQ results in Google Search. Keeping clear, visible questions and short direct answers on the page matters most.
               </p>
             </div>
 
+            <label className="flex items-start gap-2 text-xs text-stone-700 dark:text-stone-300 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={includeFaqMarkup}
+                onChange={(e) => setIncludeFaqMarkup(e.target.checked)}
+                className="mt-0.5 accent-teal-700"
+              />
+              <span>Include FAQ markup (does not show in Google results anymore, harmless)</span>
+            </label>
+
             <div className="p-4 rounded-xl bg-stone-50 dark:bg-stone-800/60 border border-stone-200 dark:border-stone-700 space-y-3 text-xs font-mono">
-              <p><strong>Type:</strong> {currentItem.localPage ? 'LocalBusiness' : 'FAQPage / Article'}</p>
+              <p>
+                <strong>Type:</strong>{' '}
+                {currentItem.localPage
+                  ? includeFaqMarkup
+                    ? 'LocalBusiness + FAQPage (optional)'
+                    : 'LocalBusiness'
+                  : includeFaqMarkup
+                    ? 'FAQPage (optional)'
+                    : 'Article (FAQ markup off)'}
+              </p>
               <p><strong>Headline:</strong> {currentItem.title}</p>
               <p><strong>Publisher:</strong> {currentItem.targetDomain || 'Brand'}</p>
               {currentItem.localPage && (
@@ -465,24 +537,31 @@ export function PreviewView({
               {showTechDetails && (
                 <div className="mt-4 p-4 rounded-xl bg-stone-900 text-stone-100 text-xs font-mono overflow-x-auto whitespace-pre leading-relaxed">
                   {JSON.stringify(
-                    currentItem.localPage
-                      ? buildLocalBusinessJsonLd(currentItem.localPage)
-                      : {
-                          "@context": "https://schema.org",
-                          "@type": "FAQPage",
-                          "mainEntity": {
-                            "@type": "Question",
-                            "name": currentItem.title,
-                            "acceptedAnswer": {
-                              "@type": "Answer",
-                              "text": currentItem.content,
-                            },
-                          },
-                          "publisher": {
-                            "@type": "Organization",
-                            "name": currentItem.targetDomain || 'Startup',
-                          },
-                        },
+                    (() => {
+                      const qaPairs = extractQaPairs(currentItem.content, currentItem.title);
+                      if (currentItem.localPage) {
+                        const localBusiness = buildLocalBusinessJsonLd(currentItem.localPage);
+                        return includeFaqMarkup && qaPairs.length > 0
+                          ? [localBusiness, buildFaqPageJsonLd(qaPairs, currentItem.localPage.businessName)]
+                          : localBusiness;
+                      }
+                      if (includeFaqMarkup && qaPairs.length > 0) {
+                        return buildFaqPageJsonLd(qaPairs, currentItem.targetDomain);
+                      }
+                      return {
+                        '@context': 'https://schema.org',
+                        '@type': 'Article',
+                        headline: currentItem.title,
+                        ...(currentItem.targetDomain
+                          ? {
+                              publisher: {
+                                '@type': 'Organization',
+                                name: currentItem.targetDomain,
+                              },
+                            }
+                          : {}),
+                      };
+                    })(),
                     null,
                     2
                   )}

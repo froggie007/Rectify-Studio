@@ -9,6 +9,165 @@ export const SIMILARITY_THRESHOLD = 0.6;
 export const LOCAL_PAGES_PUBLISHING_TIP =
   'Publish a few pages at a time, add a real photo and your phone number to each page, link them from your main site, and add each town to your Google Business Profile.';
 
+export const LOCAL_PAGES_TRACKING_TIP =
+  'Add your site to Google Search Console, watch the queries and pages for each town, and keep the Google Business Profile for each town up to date.';
+
+export interface QaPair {
+  question: string;
+  answer: string;
+}
+
+export interface VoiceReadyCheckResult {
+  question: string;
+  openingWords: number;
+  startsDirectly: boolean;
+  shortEnough: boolean;
+  namesTown: boolean | null;
+  tips: string[];
+}
+
+const INDIRECT_OPENERS = [
+  /^it depends\b/i,
+  /^well[,.\s]/i,
+  /^there are (many|several|lots of|a few)\b/i,
+  /^in general[,.\s]/i,
+  /^before (we |i )?(answer|can answer)/i,
+  /^that's a great question\b/i,
+  /^this is a common question\b/i,
+  /^when it comes to\b/i,
+];
+
+function stripMarkdownPlain(text: string): string {
+  return text
+    .replace(/\*\*(.+?)\*\*/g, '$1')
+    .replace(/`(.+?)`/g, '$1')
+    .replace(/^[-*]\s+/gm, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function getFirstTwoSentences(text: string): string {
+  const clean = stripMarkdownPlain(text);
+  if (!clean) return '';
+  const parts = clean.match(/[^.!?]+[.!?]*/g) ?? [clean];
+  return parts.slice(0, 2).join(' ').trim();
+}
+
+export function extractQaPairs(content: string, fallbackQuestion = ''): QaPair[] {
+  const lines = content.replace(/\r\n/g, '\n').split('\n');
+  const pairs: QaPair[] = [];
+  let currentQuestion = '';
+  let answerLines: string[] = [];
+
+  const flush = () => {
+    const q = currentQuestion.trim();
+    const a = answerLines.join('\n').trim();
+    if (q && a) {
+      pairs.push({ question: q, answer: a });
+    }
+    currentQuestion = '';
+    answerLines = [];
+  };
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (line.startsWith('### ')) {
+      flush();
+      const heading = line.slice(4).trim();
+      if (heading.includes('?') || /^(who|what|when|where|why|how|do|does|can|will|is|are)\b/i.test(heading)) {
+        currentQuestion = heading;
+      }
+      continue;
+    }
+    if (line.startsWith('## ') || line.startsWith('# ')) {
+      flush();
+      continue;
+    }
+    if (currentQuestion) {
+      answerLines.push(rawLine);
+    }
+  }
+  flush();
+
+  if (pairs.length === 0 && fallbackQuestion.trim() && content.trim()) {
+    pairs.push({
+      question: fallbackQuestion.trim(),
+      answer: content.trim(),
+    });
+  }
+
+  return pairs;
+}
+
+export function checkVoiceReadiness(
+  content: string,
+  options?: { town?: string; fallbackQuestion?: string }
+): VoiceReadyCheckResult[] {
+  const pairs = extractQaPairs(content, options?.fallbackQuestion);
+  const townLower = options?.town?.trim().toLowerCase() || '';
+
+  return pairs.map(({ question, answer }) => {
+    const opening = getFirstTwoSentences(answer);
+    const openingWords = opening ? opening.split(/\s+/).filter(Boolean).length : 0;
+    const startsDirectly =
+      opening.length > 0 && !INDIRECT_OPENERS.some((pattern) => pattern.test(opening));
+    const shortEnough = openingWords > 0 && openingWords <= 40;
+    const namesTown = townLower
+      ? question.toLowerCase().includes(townLower) || opening.toLowerCase().includes(townLower)
+      : null;
+
+    const tips: string[] = [];
+    if (!startsDirectly) {
+      tips.push('Try opening with the plain answer first (avoid starting with "It depends" or long lead-ins).');
+    }
+    if (!shortEnough) {
+      tips.push(
+        openingWords === 0
+          ? 'Add a short spoken answer in one or two plain sentences.'
+          : `The opening is ${openingWords} words. Try tightening the first 1–2 sentences to about 40 words or less.`
+      );
+    }
+    if (namesTown === false && options?.town) {
+      tips.push(`Include "${options.town}" in the question or the opening sentence so local listeners know it applies to them.`);
+    }
+
+    return {
+      question,
+      openingWords,
+      startsDirectly,
+      shortEnough,
+      namesTown,
+      tips,
+    };
+  });
+}
+
+export function buildFaqPageJsonLd(
+  qaPairs: QaPair[],
+  targetDomain?: string | null
+): Record<string, unknown> {
+  return {
+    '@context': 'https://schema.org',
+    '@type': 'FAQPage',
+    mainEntity: qaPairs.map((pair) => ({
+      '@type': 'Question',
+      name: pair.question,
+      acceptedAnswer: {
+        '@type': 'Answer',
+        text: stripMarkdownPlain(pair.answer),
+      },
+    })),
+    ...(targetDomain?.trim()
+      ? {
+          publisher: {
+            '@type': 'Organization',
+            name: targetDomain.trim(),
+          },
+        }
+      : {}),
+  };
+}
+
 export function townKey(town: string, province: string): string {
   return `${town.trim().toLowerCase()}|${province.trim().toLowerCase()}`;
 }
@@ -323,6 +482,7 @@ export function buildWordPressHtmlSnippet(params: {
   content: string;
   citations: string[];
   meta: LocalPageMeta;
+  includeFaqMarkup?: boolean;
 }): string {
   const bodyHtml = markdownToSafeHtmlBody(params.content, params.title);
   const safeCitations = params.citations.filter((c) => isSafeHttpUrl(c));
@@ -341,16 +501,27 @@ export function buildWordPressHtmlSnippet(params: {
         ].join('\n')
       : '';
 
-  const jsonLdString = escapeJsonLdForScript(
+  const localBusinessScript = `<script type="application/ld+json">\n${escapeJsonLdForScript(
     JSON.stringify(buildLocalBusinessJsonLd(params.meta), null, 2)
-  );
+  )}\n</script>`;
+
+  let faqScript = '';
+  if (params.includeFaqMarkup) {
+    const qaPairs = extractQaPairs(params.content, params.title);
+    if (qaPairs.length > 0) {
+      faqScript = `<script type="application/ld+json">\n${escapeJsonLdForScript(
+        JSON.stringify(buildFaqPageJsonLd(qaPairs, params.meta.businessName), null, 2)
+      )}\n</script>`;
+    }
+  }
 
   return [
     '<article>',
     bodyHtml,
     sourcesHtml,
     '</article>',
-    `<script type="application/ld+json">\n${jsonLdString}\n</script>`,
+    localBusinessScript,
+    faqScript,
   ]
     .filter(Boolean)
     .join('\n');
@@ -361,6 +532,7 @@ export function buildFullHtmlDocument(params: {
   content: string;
   citations: string[];
   meta: LocalPageMeta;
+  includeFaqMarkup?: boolean;
 }): string {
   const snippet = buildWordPressHtmlSnippet(params);
   return [
