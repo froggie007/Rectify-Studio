@@ -17,7 +17,9 @@ import type { AiProvider, SearchProcessOutput } from '../../shared/specs.ts';
 import { apiEvaluateVisibility, apiRunAgent } from '../lib/api.ts';
 import type { VisibilityMentionReport } from '../lib/api.ts';
 import {
+  addSuggestedMemoryFacts,
   clearBusinessProfile,
+  getBusinessMemoryForAgents,
   hasBusinessProfileContent,
   loadBusinessProfile,
   loadVisibilityLastView,
@@ -25,7 +27,7 @@ import {
   saveBusinessProfile,
   saveVisibilityLastView,
 } from '../lib/storage.ts';
-import type { BusinessProfile } from '../lib/storage.ts';
+import type { BusinessProfile, SuggestedFactCandidate } from '../lib/storage.ts';
 
 export type BudgetChoice = 'Nothing' | 'Under $50' | '$50 to $500' | 'More than $500';
 
@@ -62,6 +64,16 @@ export interface VisibilityCheckRecord {
   summary: string;
   provider?: AiProvider;
   mentionReport?: VisibilityMentionReport;
+  memoryFactsUsed?: number;
+  sourcesCount?: number;
+  findingsCount?: number;
+  noSearchResults?: boolean;
+  searchDiagnostics?: {
+    valid: boolean;
+    error?: string;
+    validationErrors: Array<{ path: string; message: string }>;
+    rawTextPreview: string;
+  };
 }
 
 const STORAGE_KEY = 'rectify_visibility_history';
@@ -83,8 +95,10 @@ export function saveVisibilityHistory(records: VisibilityCheckRecord[]): void {
 
 export function VisibilityCheckView({
   onFixForMe,
+  onOpenMemory,
 }: {
   onFixForMe: (request: string, domain: string) => void;
+  onOpenMemory?: () => void;
 }) {
   const [savedProfile, setSavedProfile] = useState<BusinessProfile | null>(() => loadBusinessProfile());
   const [history, setHistory] = useState<VisibilityCheckRecord[]>(() => loadVisibilityHistory());
@@ -308,8 +322,7 @@ export function VisibilityCheckView({
           target_domain: website.trim() || null,
           queries: searchQueries,
           constraints: [
-            'recency 2026',
-            'startup budget',
+            ...(country.trim() ? [`Country or region: ${country.trim()}`] : []),
             'For each customer question, include which businesses or websites are recommended or cited, and note exact URLs and verbatim quotes.',
           ],
         },
@@ -327,11 +340,31 @@ export function VisibilityCheckView({
       });
 
       const searchReport = spResult.valid ? spResult.parsed : null;
-      const findings = searchReport?.findings ?? [];
+      const rawFindings = Array.isArray(searchReport?.findings) ? searchReport.findings : [];
+      const groundedSources = Array.isArray(spResult.groundedSources) ? spResult.groundedSources : [];
+      const groundedBackupFindings = groundedSources
+        .filter((s) => typeof s?.url === 'string' && s.url.trim())
+        .map((s) => ({
+          url: s.url.trim(),
+          source_url: s.url.trim(),
+          title: typeof s.title === 'string' ? s.title : '',
+          claim: typeof s.title === 'string' ? s.title : '',
+          quote: '',
+        }));
+      const combinedFindings = [...rawFindings, ...groundedBackupFindings];
 
-      setBusyLabel('Evaluating the 5 visibility areas...');
+      const searchDiagnostics =
+        !spResult.valid || rawFindings.length === 0
+          ? {
+              valid: Boolean(spResult.valid),
+              ...(spResult.error ? { error: spResult.error } : {}),
+              validationErrors: Array.isArray(spResult.validationErrors)
+                ? spResult.validationErrors
+                : [],
+              rawTextPreview: (spResult.rawText || '').slice(0, 500),
+            }
+          : undefined;
 
-      // Rate findings with Puter first (when enabled/available), falling back to Gemini automatically.
       const checkInput: VisibilityCheckInput = {
         businessName: businessName.trim(),
         country: country.trim(),
@@ -342,9 +375,50 @@ export function VisibilityCheckView({
         channels,
         budget,
       };
+
+      if (rawFindings.length === 0 && groundedSources.length === 0) {
+        const emptyRecord: VisibilityCheckRecord = {
+          id: makeId('vis'),
+          createdAt: new Date().toISOString(),
+          input: checkInput,
+          overallScore: 0,
+          areas: [],
+          summary: 'The search did not return any results.',
+          sourcesCount: 0,
+          findingsCount: 0,
+          noSearchResults: true,
+          searchDiagnostics,
+          mentionReport: {
+            mentioned: false,
+            mentionCount: 0,
+            mentionedUrls: [],
+            ownSiteOnly: false,
+            totalFindings: 0,
+            competitorsRecommended: [],
+            questionResults: questionQueries.map((q) => ({
+              question: q,
+              appeared: false,
+              outcome: 'no_results',
+              hasCitedSource: false,
+              recommendedInstead: [],
+            })),
+            area1Status: 'not_enough_info',
+          },
+        };
+        setActiveRecord(emptyRecord);
+        setConfirmationMessage(null);
+        setStep(4);
+        return;
+      }
+
+      setBusyLabel('Evaluating the 5 visibility areas...');
+
+      // Rate findings with Puter first (when enabled/available), falling back to Gemini automatically.
+      const businessMemory = getBusinessMemoryForAgents();
       const evalData = await apiEvaluateVisibility<VisibilityAreaResult>(
         checkInput as unknown as Record<string, unknown>,
-        findings
+        combinedFindings,
+        businessMemory
       );
       const areas: VisibilityAreaResult[] = Array.isArray(evalData.areas) ? evalData.areas : [];
 
@@ -361,13 +435,52 @@ export function VisibilityCheckView({
         summary: searchReport?.summary || 'Completed AI visibility audit.',
         provider: evalData.provider,
         mentionReport: evalData.mentionReport,
+        memoryFactsUsed: businessMemory.length,
+        sourcesCount: groundedSources.length,
+        findingsCount: rawFindings.length,
+        searchDiagnostics,
       };
+
+      const suggestedCandidates: SuggestedFactCandidate[] = [];
+      if (evalData.mentionReport) {
+        for (const qr of evalData.mentionReport.questionResults) {
+          if (qr.outcome === 'not_found') {
+            suggestedCandidates.push({
+              text: `Customers ask "${qr.question}", and our business did not appear in search results.`,
+              category: 'Customers',
+              source: 'scan',
+            });
+          }
+          for (const comp of qr.recommendedInstead) {
+            suggestedCandidates.push({
+              text: `Competitor cited for "${qr.question}": ${comp}`,
+              category: 'Competitors',
+              source: 'scan',
+            });
+          }
+        }
+      }
+      for (const area of areas) {
+        if (area.status === 'red' || area.status === 'yellow') {
+          suggestedCandidates.push({
+            text: `Gap to fix in ${area.title}: ${area.reason}`,
+            category: 'About the business',
+            source: 'scan',
+          });
+        }
+      }
+      const learned =
+        suggestedCandidates.length > 0 ? addSuggestedMemoryFacts(suggestedCandidates) : null;
+      const learnedNotice =
+        learned && learned.addedCount > 0
+          ? ` Added ${learned.addedCount} ${learned.addedCount === 1 ? 'suggestion' : 'suggestions'} to Business memory.`
+          : '';
 
       setHistory((prev) => [newRecord, ...prev]);
       setActiveRecord(newRecord);
       saveVisibilityLastView({ showResult: true, recordId: newRecord.id });
-      setConfirmationMessage('Done! Visibility check completed successfully.');
-      setTimeout(() => setConfirmationMessage(null), 3500);
+      setConfirmationMessage(`Done! Visibility check completed successfully.${learnedNotice}`);
+      setTimeout(() => setConfirmationMessage(null), 4500);
       setStep(4); // Results view
     } catch (err) {
       const rawMessage = err instanceof Error ? err.message : '';
@@ -807,36 +920,68 @@ export function VisibilityCheckView({
           )}
 
           <div className="card-rounded p-6 sm:p-8 bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 space-y-6">
-            <div className="flex flex-wrap items-center justify-between gap-4">
-              <div className="space-y-1">
-                <span className="text-xs font-bold uppercase tracking-wider text-teal-700 dark:text-teal-400">
-                  Estimated Visibility Score
-                </span>
-                <div className="flex flex-wrap items-baseline gap-3">
-                  <span className="font-display text-4xl sm:text-5xl font-bold text-stone-900 dark:text-stone-100 tabular-nums">
-                    {activeRecord.overallScore}%
-                  </span>
-                  <span className="text-sm text-stone-500 dark:text-stone-400">
-                    Budget tier: <strong className="text-stone-800 dark:text-stone-200">{activeRecord.input.budget}</strong>
-                  </span>
-                  {activeRecord.provider && (
-                    <span className="text-xs font-medium text-teal-800 dark:text-teal-300">
-                      {activeRecord.provider === 'puter' ? 'Answered with Puter' : 'Answered with Gemini'}
-                    </span>
-                  )}
-                </div>
-              </div>
+            {typeof activeRecord.sourcesCount === 'number' && typeof activeRecord.findingsCount === 'number' && (
+              <p className="text-xs font-medium text-stone-600 dark:text-stone-400">
+                Search returned {activeRecord.sourcesCount} sources and {activeRecord.findingsCount} findings.
+              </p>
+            )}
 
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  aria-label="Download AI visibility report as JSON"
-                  onClick={handleDownloadReport}
-                  className="inline-flex items-center gap-1.5 px-4 py-2.5 text-xs font-semibold rounded-xl border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-800 text-stone-700 dark:text-stone-300 hover:bg-stone-50 dark:hover:bg-stone-700 transition-colors"
-                >
-                  <Download className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>Download report</span>
-                </button>
+            <div className="flex flex-wrap items-center justify-between gap-4">
+              {activeRecord.noSearchResults ? (
+                <div className="space-y-2 max-w-xl">
+                  <span className="text-xs font-bold uppercase tracking-wider text-stone-500 dark:text-stone-400">
+                    Not enough data to score
+                  </span>
+                  <h2 className="font-display text-2xl font-bold text-stone-900 dark:text-stone-100">
+                    Not enough data to score
+                  </h2>
+                  <p className="text-sm text-stone-600 dark:text-stone-400">
+                    The search did not return any results. Try again, or check your business name and website.
+                  </p>
+                </div>
+              ) : (
+                <div className="space-y-1">
+                  <span className="text-xs font-bold uppercase tracking-wider text-teal-700 dark:text-teal-400">
+                    Estimated Visibility Score
+                  </span>
+                  <div className="flex flex-wrap items-baseline gap-3">
+                    <span className="font-display text-4xl sm:text-5xl font-bold text-stone-900 dark:text-stone-100 tabular-nums">
+                      {activeRecord.overallScore}%
+                    </span>
+                    <span className="text-sm text-stone-500 dark:text-stone-400">
+                      Budget tier: <strong className="text-stone-800 dark:text-stone-200">{activeRecord.input.budget}</strong>
+                    </span>
+                    {activeRecord.provider && (
+                      <span className="text-xs font-medium text-teal-800 dark:text-teal-300">
+                        {activeRecord.provider === 'puter' ? 'Answered with Puter' : 'Answered with Gemini'}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center gap-2">
+                {activeRecord.noSearchResults ? (
+                  <button
+                    type="button"
+                    aria-label="Try running the visibility check again"
+                    onClick={handleRunCheck}
+                    className="btn-accent text-xs px-4 py-2.5"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Try again</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    aria-label="Download AI visibility report as JSON"
+                    onClick={handleDownloadReport}
+                    className="inline-flex items-center gap-1.5 px-4 py-2.5 text-xs font-semibold rounded-xl border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-800 text-stone-700 dark:text-stone-300 hover:bg-stone-50 dark:hover:bg-stone-700 transition-colors"
+                  >
+                    <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Download report</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   aria-label="Start a new visibility check"
@@ -852,10 +997,63 @@ export function VisibilityCheckView({
               </div>
             </div>
 
-            <p className="text-xs text-stone-500 dark:text-stone-400 italic">
-              Note: This result is an estimate based on public search results, not a full inspection of the website.
-            </p>
+            {!activeRecord.noSearchResults && (
+              <div className="space-y-1 text-xs text-stone-500 dark:text-stone-400">
+                <p className="italic">
+                  Note: This result is an estimate based on public search results, not a full inspection of the website.
+                </p>
+                <p>
+                  Used {activeRecord.memoryFactsUsed ?? 0} facts from your{' '}
+                  <button
+                    type="button"
+                    aria-label="Open Business memory"
+                    onClick={() => onOpenMemory?.()}
+                    className="font-semibold text-teal-800 dark:text-teal-300 underline hover:opacity-80"
+                  >
+                    Business memory
+                  </button>
+                  .
+                </p>
+              </div>
+            )}
           </div>
+
+          {/* Technical details when search failed validation or returned zero findings */}
+          {activeRecord.searchDiagnostics && (
+            <div className="card-rounded p-6 bg-stone-50 dark:bg-stone-900 border border-stone-200 dark:border-stone-800 space-y-3">
+              <h2 className="font-display font-bold text-stone-900 dark:text-stone-100 text-base">
+                Technical details
+              </h2>
+              <p className="text-xs text-stone-600 dark:text-stone-400">
+                Search response valid: <strong className="text-stone-900 dark:text-stone-100">{activeRecord.searchDiagnostics.valid ? 'Yes' : 'No'}</strong>
+              </p>
+              {activeRecord.searchDiagnostics.error && (
+                <p className="text-xs text-red-700 dark:text-red-400">
+                  Error: {activeRecord.searchDiagnostics.error}
+                </p>
+              )}
+              {activeRecord.searchDiagnostics.validationErrors.length > 0 && (
+                <div className="space-y-1">
+                  <span className="block text-xs font-semibold text-stone-700 dark:text-stone-300">
+                    Validation errors:
+                  </span>
+                  <ul className="list-disc list-inside text-xs text-stone-600 dark:text-stone-400 space-y-0.5 font-mono">
+                    {activeRecord.searchDiagnostics.validationErrors.map((ve, idx) => (
+                      <li key={idx}>{ve.path}: {ve.message}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+              <div className="space-y-1">
+                <span className="block text-xs font-semibold text-stone-700 dark:text-stone-300">
+                  First 500 characters of raw search text:
+                </span>
+                <pre className="p-3 rounded-xl bg-white dark:bg-stone-950 border border-stone-200 dark:border-stone-800 text-[11px] font-mono text-stone-700 dark:text-stone-300 whitespace-pre-wrap break-words max-h-48 overflow-y-auto">
+                  {activeRecord.searchDiagnostics.rawTextPreview || '(empty response)'}
+                </pre>
+              </div>
+            </div>
+          )}
 
           {/* Customer Question Results Table */}
           {activeRecord.mentionReport && activeRecord.mentionReport.questionResults.length > 0 && (
@@ -880,13 +1078,17 @@ export function VisibilityCheckView({
                           ? 'You appear'
                           : outcome === 'own_site_only'
                             ? 'Only on your own website'
-                            : 'You do not appear';
+                            : outcome === 'no_results'
+                              ? 'No search results'
+                              : 'You do not appear';
                       const statusColor =
                         outcome === 'appeared'
                           ? 'text-green-700 dark:text-green-400'
                           : outcome === 'own_site_only'
                             ? 'text-amber-700 dark:text-amber-400'
-                            : 'text-red-700 dark:text-red-400';
+                            : outcome === 'no_results'
+                              ? 'text-stone-500 dark:text-stone-400'
+                              : 'text-red-700 dark:text-red-400';
 
                       return (
                         <tr key={idx}>
@@ -917,6 +1119,7 @@ export function VisibilityCheckView({
           )}
 
           {/* 5 Area Results Scorecard */}
+          {!activeRecord.noSearchResults && (
           <div className="space-y-4">
             <h2 className="font-display font-bold text-stone-900 dark:text-stone-100 text-lg">
               Audit Breakdown ({activeRecord.areas.length} Areas)
@@ -1030,6 +1233,7 @@ export function VisibilityCheckView({
               );
             })}
           </div>
+          )}
         </div>
       )}
     </div>

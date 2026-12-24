@@ -11,6 +11,8 @@ import {
   Eye,
 } from 'lucide-react';
 import type { ApprovalRecord, ApprovalState } from '../../shared/specs.ts';
+import { addSuggestedMemoryFacts } from '../lib/storage.ts';
+import type { MemoryCategory } from '../lib/storage.ts';
 import { SafeLink } from './JsonViewer.tsx';
 
 export function ApprovalsView({
@@ -43,17 +45,42 @@ export function ApprovalsView({
   const pendingCount = approvals.filter((a) => a.state === 'pending').length;
 
   const handleDecision = (record: ApprovalRecord, state: ApprovalState) => {
-    const note = notesMap[record.id] ?? record.reviewerNote;
+    const note = (notesMap[record.id] ?? record.reviewerNote).trim();
     onUpdateApproval({
       ...record,
       state,
-      reviewerNote: note,
+      reviewerNote: notesMap[record.id] ?? record.reviewerNote,
       reviewedAt: new Date().toISOString(),
       lastVerification: null,
     });
     const label = state === 'approved' ? 'Item approved' : state === 'rejected' ? 'Item rejected' : 'Marked as needs changes';
-    setConfirmationMessage(`Done! ${label}.`);
-    setTimeout(() => setConfirmationMessage(null), 3500);
+
+    let memoryNotice = '';
+    if ((state === 'rejected' || state === 'pending') && note.length > 0) {
+      const lower = note.toLowerCase();
+      const avoidPattern = /\b(avoid|never|don't|dont|do not|wrong|incorrect|medical|cure|treat|promise|guarantee|price|pricing|false|stop|ban|claim|claims)\b/;
+      const category: MemoryCategory = avoidPattern.test(lower) ? 'Claims to avoid' : 'Tone and style';
+      const actionLabel = state === 'rejected' ? 'rejected' : 'needs changes';
+      const factText =
+        category === 'Claims to avoid'
+          ? `Avoid (from review, ${actionLabel}): "${note}"`
+          : `Style note (from review, ${actionLabel}): "${note}"`;
+      const result = addSuggestedMemoryFacts([
+        {
+          text: factText,
+          category,
+          source: 'review',
+          sourceUrl: record.action.target_url || undefined,
+          quote: note,
+        },
+      ]);
+      if (result.addedCount > 0) {
+        memoryNotice = ` Added 1 suggestion to Business memory (${category}).`;
+      }
+    }
+
+    setConfirmationMessage(`Done! ${label}.${memoryNotice}`);
+    setTimeout(() => setConfirmationMessage(null), 4500);
   };
 
   const handleCopyText = (id: string, text: string) => {

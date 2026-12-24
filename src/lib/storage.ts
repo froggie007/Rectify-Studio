@@ -9,7 +9,52 @@ const KEYS = {
   compareResults: 'rectify_studio.compare_results.v1',
   businessProfile: 'rectify_studio.business_profile.v1',
   visibilityLastView: 'rectify_studio.visibility_last_view.v1',
+  businessMemory: 'rectify_studio.business_memory.v1',
+  businessMemorySeeded: 'rectify_studio.business_memory_seeded.v1',
 };
+
+export const MEMORY_CATEGORIES = [
+  'About the business',
+  'Products and services',
+  'Customers',
+  'Claims we can make',
+  'Claims to avoid',
+  'Tone and style',
+  'Competitors',
+  'Important pages',
+] as const;
+
+export type MemoryCategory = (typeof MEMORY_CATEGORIES)[number];
+export type MemorySource = 'owner' | 'website' | 'scan' | 'review';
+export type MemoryStatus = 'confirmed' | 'suggested';
+
+export const MAX_MEMORY_FACTS = 60;
+export const MAX_MEMORY_TEXT_CHARS = 300;
+export const MAX_SUGGESTED_MEMORY_FACTS = 15;
+export const MEMORY_REVIEW_DAYS = 90;
+export const MAX_AGENT_MEMORY_FACTS = 30;
+export const MAX_AGENT_MEMORY_CHARS = 3000;
+
+export interface BusinessMemoryFact {
+  id: string;
+  text: string;
+  category: MemoryCategory;
+  source: MemorySource;
+  sourceUrl?: string;
+  quote?: string;
+  status: MemoryStatus;
+  createdAt: string;
+  lastConfirmedAt: string | null;
+}
+
+export interface AgentMemoryFact {
+  category: MemoryCategory;
+  text: string;
+  source: MemorySource;
+  sourceUrl?: string;
+  status: 'confirmed';
+  lastConfirmedAt: string | null;
+}
 
 export interface BusinessProfile {
   businessName: string;
@@ -112,6 +157,316 @@ export function loadVisibilityLastView(): VisibilityLastView {
 
 export function saveVisibilityLastView(view: VisibilityLastView): void {
   writeJson(KEYS.visibilityLastView, view);
+}
+
+const VALID_MEMORY_CATEGORIES = new Set<string>(MEMORY_CATEGORIES);
+const VALID_MEMORY_SOURCES = new Set<string>(['owner', 'website', 'scan', 'review']);
+
+function sanitizeMemoryFact(raw: unknown): BusinessMemoryFact | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const r = raw as Record<string, unknown>;
+  const text = typeof r.text === 'string' ? r.text.trim().slice(0, MAX_MEMORY_TEXT_CHARS) : '';
+  if (!text) return null;
+  const category = typeof r.category === 'string' && VALID_MEMORY_CATEGORIES.has(r.category)
+    ? (r.category as MemoryCategory)
+    : 'About the business';
+  const source = typeof r.source === 'string' && VALID_MEMORY_SOURCES.has(r.source)
+    ? (r.source as MemorySource)
+    : 'owner';
+  const status: MemoryStatus = r.status === 'confirmed' ? 'confirmed' : 'suggested';
+  const now = new Date().toISOString();
+  const createdAt = typeof r.createdAt === 'string' && r.createdAt ? r.createdAt : now;
+  const lastConfirmedAt =
+    status === 'confirmed'
+      ? typeof r.lastConfirmedAt === 'string' && r.lastConfirmedAt
+        ? r.lastConfirmedAt
+        : createdAt
+      : null;
+  const sourceUrl =
+    typeof r.sourceUrl === 'string' && r.sourceUrl.trim() ? r.sourceUrl.trim().slice(0, 500) : undefined;
+  const quote =
+    typeof r.quote === 'string' && r.quote.trim() ? r.quote.trim().slice(0, MAX_MEMORY_TEXT_CHARS) : undefined;
+  const id = typeof r.id === 'string' && r.id.trim() ? r.id.trim().slice(0, 100) : makeId('mem');
+
+  return {
+    id,
+    text,
+    category,
+    source,
+    ...(sourceUrl ? { sourceUrl } : {}),
+    ...(quote ? { quote } : {}),
+    status,
+    createdAt,
+    lastConfirmedAt,
+  };
+}
+
+export function loadBusinessMemory(): BusinessMemoryFact[] {
+  const raw = readJson<unknown>(KEYS.businessMemory, []);
+  if (!Array.isArray(raw)) return [];
+  const facts: BusinessMemoryFact[] = [];
+  for (const item of raw) {
+    const clean = sanitizeMemoryFact(item);
+    if (clean) facts.push(clean);
+    if (facts.length >= MAX_MEMORY_FACTS) break;
+  }
+  return facts;
+}
+
+export function saveBusinessMemory(facts: BusinessMemoryFact[]): void {
+  const clean: BusinessMemoryFact[] = [];
+  for (const item of facts) {
+    const sanitized = sanitizeMemoryFact(item);
+    if (sanitized) clean.push(sanitized);
+    if (clean.length >= MAX_MEMORY_FACTS) break;
+  }
+  writeJson(KEYS.businessMemory, clean);
+}
+
+function normalizeMemoryText(text: string): string {
+  return text
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function memoryWordSet(normalized: string): Set<string> {
+  return new Set(normalized.split(' ').filter((w) => w.length >= 3));
+}
+
+export function isDuplicateMemoryFact(existingText: string, candidateText: string): boolean {
+  const a = normalizeMemoryText(existingText);
+  const b = normalizeMemoryText(candidateText);
+  if (!a || !b) return true;
+  if (a === b) return true;
+  if (a.length >= 15 && b.length >= 15 && (a.includes(b) || b.includes(a))) {
+    return true;
+  }
+  const wordsA = memoryWordSet(a);
+  const wordsB = memoryWordSet(b);
+  if (wordsA.size < 2 || wordsB.size < 2) return false;
+  let shared = 0;
+  for (const w of wordsA) {
+    if (wordsB.has(w)) shared += 1;
+  }
+  const smaller = Math.min(wordsA.size, wordsB.size);
+  return shared / smaller >= 0.75;
+}
+
+export interface SuggestedFactCandidate {
+  text: string;
+  category: MemoryCategory;
+  source: MemorySource;
+  sourceUrl?: string;
+  quote?: string;
+}
+
+export function addSuggestedMemoryFacts(candidates: SuggestedFactCandidate[]): {
+  addedCount: number;
+  skippedDuplicates: number;
+  skippedCap: number;
+  facts: BusinessMemoryFact[];
+} {
+  const existing = loadBusinessMemory();
+  const nextFacts = [...existing];
+  let suggestedCount = nextFacts.filter((f) => f.status === 'suggested').length;
+  let addedCount = 0;
+  let skippedDuplicates = 0;
+  let skippedCap = 0;
+  const now = new Date().toISOString();
+
+  for (const cand of candidates) {
+    const cleanText = cand.text.trim().slice(0, MAX_MEMORY_TEXT_CHARS);
+    if (!cleanText) continue;
+
+    if (nextFacts.some((f) => isDuplicateMemoryFact(f.text, cleanText))) {
+      skippedDuplicates += 1;
+      continue;
+    }
+
+    if (suggestedCount >= MAX_SUGGESTED_MEMORY_FACTS || nextFacts.length >= MAX_MEMORY_FACTS) {
+      skippedCap += 1;
+      continue;
+    }
+
+    const sanitized = sanitizeMemoryFact({
+      id: makeId('mem'),
+      text: cleanText,
+      category: cand.category,
+      source: cand.source,
+      sourceUrl: cand.sourceUrl,
+      quote: cand.quote,
+      status: 'suggested',
+      createdAt: now,
+      lastConfirmedAt: null,
+    });
+
+    if (!sanitized) continue;
+    nextFacts.unshift(sanitized);
+    suggestedCount += 1;
+    addedCount += 1;
+  }
+
+  if (addedCount > 0) {
+    saveBusinessMemory(nextFacts);
+  }
+
+  return { addedCount, skippedDuplicates, skippedCap, facts: nextFacts };
+}
+
+export function isMemoryFactOlderThanDays(
+  fact: BusinessMemoryFact,
+  days: number = MEMORY_REVIEW_DAYS
+): boolean {
+  if (fact.status !== 'confirmed') return false;
+  const ref = fact.lastConfirmedAt || fact.createdAt;
+  if (!ref) return true;
+  const time = new Date(ref).getTime();
+  if (!Number.isFinite(time)) return true;
+  const ageMs = Date.now() - time;
+  return ageMs >= days * 24 * 60 * 60 * 1000;
+}
+
+export function seedMemoryFromProfileOnce(): BusinessMemoryFact[] {
+  const existing = loadBusinessMemory();
+  const alreadySeeded = readJson<boolean>(KEYS.businessMemorySeeded, false);
+  if (alreadySeeded) return existing;
+
+  const profile = loadBusinessProfile();
+  if (!profile) return existing;
+
+  const now = new Date().toISOString();
+  const suggestions: BusinessMemoryFact[] = [];
+
+  if (profile.businessName.trim()) {
+    const aboutText = profile.country.trim()
+      ? `${profile.businessName.trim()} serves customers in ${profile.country.trim()}.`
+      : `Our business name is ${profile.businessName.trim()}.`;
+    suggestions.push({
+      id: makeId('mem'),
+      text: aboutText.slice(0, MAX_MEMORY_TEXT_CHARS),
+      category: 'About the business',
+      source: 'owner',
+      status: 'suggested',
+      createdAt: now,
+      lastConfirmedAt: null,
+    });
+  }
+
+  if (profile.whatSells.trim()) {
+    suggestions.push({
+      id: makeId('mem'),
+      text: profile.whatSells.trim().slice(0, MAX_MEMORY_TEXT_CHARS),
+      category: 'Products and services',
+      source: 'owner',
+      status: 'suggested',
+      createdAt: now,
+      lastConfirmedAt: null,
+    });
+  }
+
+  if (profile.customers.trim()) {
+    suggestions.push({
+      id: makeId('mem'),
+      text: profile.customers.trim().slice(0, MAX_MEMORY_TEXT_CHARS),
+      category: 'Customers',
+      source: 'owner',
+      status: 'suggested',
+      createdAt: now,
+      lastConfirmedAt: null,
+    });
+  }
+
+  if (profile.website.trim()) {
+    const rawSite = profile.website.trim();
+    const normalizedUrl = /^https?:\/\//i.test(rawSite) ? rawSite : `https://${rawSite}`;
+    suggestions.push({
+      id: makeId('mem'),
+      text: `Official website: ${rawSite}`.slice(0, MAX_MEMORY_TEXT_CHARS),
+      category: 'Important pages',
+      source: 'owner',
+      sourceUrl: normalizedUrl.slice(0, 500),
+      status: 'suggested',
+      createdAt: now,
+      lastConfirmedAt: null,
+    });
+  }
+
+  if (suggestions.length > 0) {
+    const combined = [...existing, ...suggestions].slice(0, MAX_MEMORY_FACTS);
+    saveBusinessMemory(combined);
+    writeJson(KEYS.businessMemorySeeded, true);
+    return combined;
+  }
+
+  return existing;
+}
+
+export function getBusinessMemoryForAgents(): AgentMemoryFact[] {
+  const confirmed = loadBusinessMemory()
+    .filter((f) => f.status === 'confirmed')
+    .sort((a, b) => {
+      const ta = new Date(a.lastConfirmedAt || a.createdAt).getTime() || 0;
+      const tb = new Date(b.lastConfirmedAt || b.createdAt).getTime() || 0;
+      return tb - ta;
+    });
+
+  const selected: AgentMemoryFact[] = [];
+  let totalChars = 0;
+
+  for (const fact of confirmed) {
+    if (selected.length >= MAX_AGENT_MEMORY_FACTS) break;
+    const text = fact.text.trim().slice(0, MAX_MEMORY_TEXT_CHARS);
+    if (!text) continue;
+    const nextChars = totalChars + text.length;
+    if (selected.length > 0 && nextChars > MAX_AGENT_MEMORY_CHARS) break;
+    totalChars = nextChars;
+    selected.push({
+      category: fact.category,
+      text,
+      source: fact.source,
+      ...(fact.sourceUrl ? { sourceUrl: fact.sourceUrl } : {}),
+      status: 'confirmed',
+      lastConfirmedAt: fact.lastConfirmedAt,
+    });
+  }
+
+  return selected;
+}
+
+export function parseImportedBusinessMemory(
+  rawJson: string
+): { ok: true; facts: BusinessMemoryFact[] } | { ok: false; error: string } {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawJson);
+  } catch {
+    return { ok: false, error: 'That file is not valid JSON. Please choose a memory file downloaded from Rectify Studio.' };
+  }
+
+  const list = Array.isArray(parsed)
+    ? parsed
+    : parsed && typeof parsed === 'object' && Array.isArray((parsed as { facts?: unknown }).facts)
+      ? (parsed as { facts: unknown[] }).facts
+      : null;
+
+  if (!list) {
+    return { ok: false, error: 'That file does not contain a list of Business memory facts.' };
+  }
+
+  const facts: BusinessMemoryFact[] = [];
+  for (const item of list) {
+    const clean = sanitizeMemoryFact(item);
+    if (clean) facts.push(clean);
+    if (facts.length >= MAX_MEMORY_FACTS) break;
+  }
+
+  if (facts.length === 0 && list.length > 0) {
+    return { ok: false, error: 'No valid facts were found in that file.' };
+  }
+
+  return { ok: true, facts };
 }
 
 export function loadRuns(): PipelineRun[] {

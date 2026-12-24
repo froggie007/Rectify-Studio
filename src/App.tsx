@@ -19,6 +19,7 @@ import {
   ChevronDown,
   ChevronUp,
   Eye,
+  BookOpen,
 } from 'lucide-react';
 import type {
   ApprovalRecord,
@@ -51,13 +52,15 @@ import { RectifyGuide } from './components/RectifyGuide.tsx';
 import { WelcomeTour } from './components/WelcomeTour.tsx';
 import { SettingsModal } from './components/SettingsModal.tsx';
 import { HelpView } from './components/HelpView.tsx';
+import { BusinessMemoryView } from './components/BusinessMemoryView.tsx';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton.tsx';
 
-type NavView = 'home' | 'pipeline' | 'visibility' | 'approvals' | 'preview' | 'agents' | 'evals' | 'specs' | 'help';
+type NavView = 'home' | 'pipeline' | 'visibility' | 'memory' | 'approvals' | 'preview' | 'agents' | 'evals' | 'specs' | 'help';
 
 const PRIMARY_NAV: Array<{ id: NavView; label: string; icon: typeof GitBranch }> = [
   { id: 'pipeline', label: 'Create content', icon: GitBranch },
   { id: 'visibility', label: 'AI Visibility Check', icon: TrendingUp },
+  { id: 'memory', label: 'Business memory', icon: BookOpen },
   { id: 'approvals', label: 'Review and approve', icon: CheckSquare },
   { id: 'preview', label: 'Preview', icon: Eye },
 ];
@@ -345,6 +348,7 @@ export default function App() {
               setPreviewItemId(id);
               setView('preview');
             }}
+            onOpenMemory={() => setView('memory')}
           />
         )}
         {view === 'visibility' && (
@@ -352,8 +356,10 @@ export default function App() {
             onFixForMe={() => {
               setView('pipeline');
             }}
+            onOpenMemory={() => setView('memory')}
           />
         )}
+        {view === 'memory' && <BusinessMemoryView />}
         {view === 'approvals' && (
           <ApprovalsView
             approvals={approvals}
@@ -423,6 +429,8 @@ export default function App() {
                   ? 'Create'
                   : item.id === 'visibility'
                   ? 'Visibility'
+                  : item.id === 'memory'
+                  ? 'Memory'
                   : item.id === 'approvals'
                   ? 'Review'
                   : item.id === 'preview'

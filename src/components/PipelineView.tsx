@@ -31,6 +31,7 @@ import type {
 } from '../../shared/specs.ts';
 import { apiRunAgent } from '../lib/api.ts';
 import {
+  getBusinessMemoryForAgents,
   hasBusinessProfileContent,
   loadBusinessProfile,
   makeId,
@@ -80,12 +81,14 @@ export function PipelineView({
   onQueueActions,
   onOpenApprovals,
   onOpenPreview,
+  onOpenMemory,
 }: {
   runs: PipelineRun[];
   onSaveRun: (run: PipelineRun) => void;
   onQueueActions: (run: PipelineRun, plan: ContentRectifyOutput) => void;
   onOpenApprovals: () => void;
   onOpenPreview?: (id: string) => void;
+  onOpenMemory?: () => void;
 }) {
   const [savedProfile, setSavedProfile] = useState<BusinessProfile | null>(() => loadBusinessProfile());
 
@@ -213,11 +216,13 @@ export function PipelineView({
     setError(null);
 
     const runId = makeId('run');
+    const businessMemory = getBusinessMemoryForAgents();
     const runtimeInput = {
       user_request: userRequest,
       credential_mode: credentialMode,
       prior_result: null,
       target_domain: targetDomain.trim() || null,
+      ...(businessMemory.length > 0 ? { business_memory: businessMemory } : {}),
     };
 
     try {
@@ -253,6 +258,7 @@ export function PipelineView({
           lastRectificationPlan: null,
           pendingDispatch: null,
           actionsQueued: false,
+          memoryFactsUsed: businessMemory.length,
         },
         result.valid ? result.parsed : null,
         result.error
@@ -292,6 +298,7 @@ export function PipelineView({
             handoff: currentRun.lastHandoff,
             search_report: searchReport,
             existing_content: existingContent.trim() || null,
+            ...(businessMemory.length > 0 ? { business_memory: businessMemory } : {}),
           };
 
           const crResult = await apiRunAgent<ContentRectifyOutput>({
@@ -790,6 +797,18 @@ export function PipelineView({
                     </div>
                     <p className="text-stone-700 dark:text-stone-300 leading-relaxed">
                       {activeRun.lastRectificationPlan.summary || 'We have prepared recommended content updates and citation checks based on live AI search analysis.'}
+                    </p>
+                    <p className="text-xs text-stone-600 dark:text-stone-400 pt-1">
+                      Used {activeRun.memoryFactsUsed ?? 0} facts from your{' '}
+                      <button
+                        type="button"
+                        aria-label="Open Business memory"
+                        onClick={() => onOpenMemory?.()}
+                        className="font-semibold text-teal-800 dark:text-teal-300 underline hover:opacity-80"
+                      >
+                        Business memory
+                      </button>
+                      .
                     </p>
                   </div>
                 </div>

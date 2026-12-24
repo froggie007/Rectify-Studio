@@ -160,7 +160,7 @@ export interface VisibilityMentionReport {
   questionResults: Array<{
     question: string;
     appeared: boolean;
-    outcome?: 'appeared' | 'own_site_only' | 'not_found';
+    outcome?: 'appeared' | 'own_site_only' | 'not_found' | 'no_results';
     hasCitedSource: boolean;
     recommendedInstead: string[];
   }>;
@@ -169,8 +169,10 @@ export interface VisibilityMentionReport {
 
 export async function apiEvaluateVisibility<T = unknown>(
   input: Record<string, unknown>,
-  findings: unknown[]
+  findings: unknown[],
+  businessMemory?: unknown[]
 ): Promise<{ areas: T[]; provider: AiProvider; mentionReport?: VisibilityMentionReport }> {
+  const memoryPayload = Array.isArray(businessMemory) ? businessMemory : [];
   if (loadAiProvider() === 'puter' && isPuterAvailable()) {
     const signedIn = await ensurePuterSignedIn();
     if (signedIn) {
@@ -178,7 +180,7 @@ export async function apiEvaluateVisibility<T = unknown>(
         const prepRes = await fetch('/api/visibility/prepare', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ input, findings }),
+          body: JSON.stringify({ input, findings, business_memory: memoryPayload }),
         });
         if (prepRes.ok) {
           const prepared = (await prepRes.json()) as {
@@ -193,7 +195,7 @@ export async function apiEvaluateVisibility<T = unknown>(
             const valRes = await fetch('/api/visibility/validate', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ rawText, input, findings }),
+              body: JSON.stringify({ rawText, input, findings, business_memory: memoryPayload }),
             });
             if (valRes.ok) {
               const validated = (await valRes.json()) as {
@@ -219,7 +221,7 @@ export async function apiEvaluateVisibility<T = unknown>(
   const evalRes = await fetch('/api/visibility/evaluate', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ input, findings }),
+    body: JSON.stringify({ input, findings, business_memory: memoryPayload }),
   });
   const evalData = await parseResponse<{
     areas?: T[];
