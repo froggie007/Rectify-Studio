@@ -315,6 +315,57 @@ export function addSuggestedMemoryFacts(candidates: SuggestedFactCandidate[]): {
   return { addedCount, skippedDuplicates, skippedCap, facts: nextFacts };
 }
 
+export function addConfirmedMemoryFacts(candidates: SuggestedFactCandidate[]): {
+  addedCount: number;
+  skippedDuplicates: number;
+  skippedCap: number;
+  facts: BusinessMemoryFact[];
+} {
+  const existing = loadBusinessMemory();
+  const nextFacts = [...existing];
+  let addedCount = 0;
+  let skippedDuplicates = 0;
+  let skippedCap = 0;
+  const now = new Date().toISOString();
+
+  for (const cand of candidates) {
+    const cleanText = cand.text.trim().slice(0, MAX_MEMORY_TEXT_CHARS);
+    if (!cleanText) continue;
+
+    if (nextFacts.some((f) => isDuplicateMemoryFact(f.text, cleanText))) {
+      skippedDuplicates += 1;
+      continue;
+    }
+
+    if (nextFacts.length >= MAX_MEMORY_FACTS) {
+      skippedCap += 1;
+      continue;
+    }
+
+    const sanitized = sanitizeMemoryFact({
+      id: makeId('mem'),
+      text: cleanText,
+      category: cand.category,
+      source: cand.source,
+      sourceUrl: cand.sourceUrl,
+      quote: cand.quote,
+      status: 'confirmed',
+      createdAt: now,
+      lastConfirmedAt: now,
+    });
+
+    if (!sanitized) continue;
+    nextFacts.unshift(sanitized);
+    addedCount += 1;
+  }
+
+  if (addedCount > 0) {
+    saveBusinessMemory(nextFacts);
+  }
+
+  return { addedCount, skippedDuplicates, skippedCap, facts: nextFacts };
+}
+
 export function isMemoryFactOlderThanDays(
   fact: BusinessMemoryFact,
   days: number = MEMORY_REVIEW_DAYS

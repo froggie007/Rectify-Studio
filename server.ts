@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import {
   DEFAULT_MODEL,
   isAgentId,
+  isPrivateOrLocalHost,
   isSafeHttpUrl,
   isSupportedModel,
 } from './shared/specs.ts';
@@ -25,7 +26,7 @@ import type {
 import { verifyPublishGate } from './shared/validator.ts';
 import { BUILT_IN_EVALS, evaluateCase } from './shared/evals.ts';
 import type { EvalCase, EvalRunResult } from './shared/evals.ts';
-import { buildAgentPrompt, runAgent, validateAgentRawOutput } from './server/gemini.ts';
+import { buildAgentPrompt, runAgent, scanBusinessProfile, validateAgentRawOutput } from './server/gemini.ts';
 import { GoogleGenAI } from '@google/genai';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -811,6 +812,205 @@ Rules:
       res.json(resultData);
     } catch (err) {
       res.status(500).json({ error: err instanceof Error ? err.message : 'Evaluation failed' });
+    }
+  });
+
+  function sanitizePublicHttpUrl(raw: unknown): string | null {
+    if (typeof raw !== 'string') return null;
+    const trimmed = raw.trim();
+    if (!trimmed) return null;
+    if (!isSafeHttpUrl(trimmed)) return null;
+    try {
+      const parsed = new URL(trimmed);
+      if (isPrivateOrLocalHost(parsed.hostname)) return null;
+      return parsed.toString().slice(0, 500);
+    } catch {
+      return null;
+    }
+  }
+
+  function sanitizeWebsiteInputUrl(raw: string): URL | null {
+    const trimmed = raw.trim().slice(0, 300);
+    if (!trimmed) return null;
+    const withProto = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+    if (!isSafeHttpUrl(withProto)) return null;
+    try {
+      const parsed = new URL(withProto);
+      if (isPrivateOrLocalHost(parsed.hostname)) return null;
+      if (!parsed.hostname.includes('.')) return null;
+      return parsed;
+    } catch {
+      return null;
+    }
+  }
+
+  app.post('/api/profile/scan', async (req, res) => {
+    const body = req.body;
+    if (!isPlainObject(body)) {
+      res.status(400).json({ error: 'Request body must be a JSON object.' });
+      return;
+    }
+
+    const businessName = typeof body.businessName === 'string' ? body.businessName.trim().slice(0, 120) : '';
+    const rawWebsite = typeof body.website === 'string' ? body.website.trim().slice(0, 300) : '';
+    const country = typeof body.country === 'string' ? body.country.trim().slice(0, 100) : '';
+
+    if (!businessName || !rawWebsite || !country) {
+      res.status(400).json({ error: 'Please enter your business name, website, and country.' });
+      return;
+    }
+
+    const websiteUrl = sanitizeWebsiteInputUrl(rawWebsite);
+    if (!websiteUrl) {
+      res.status(400).json({ error: 'Please enter a valid public website address (for example, example.com).' });
+      return;
+    }
+
+    const normalizedPath = websiteUrl.pathname.replace(/\/+$/, '').toLowerCase();
+    const cacheKey = `profile_scan:${businessName.toLowerCase()}:${websiteUrl.origin.toLowerCase()}${normalizedPath}:${country.toLowerCase()}`;
+    const cached = getCachedResult(cacheKey);
+    if (cached) {
+      res.json({ ...cached, cached: true });
+      return;
+    }
+
+    const ip = getVisitorIp(req);
+    const usageCheck = checkAndIncrementUsage(ip);
+    if (!usageCheck.allowed) {
+      res.status(429).json({ error: "You have used today's free checks. Come back tomorrow." });
+      return;
+    }
+
+    const UNREADABLE_MSG = 'We could not read your website. It may block automated reading. You can type your details instead.';
+
+    try {
+      const scanRes = await scanBusinessProfile({
+        businessName,
+        websiteUrl: websiteUrl.toString(),
+        country,
+      });
+
+      if (!scanRes.ok || !scanRes.parsed) {
+        res.status(422).json({ error: UNREADABLE_MSG });
+        return;
+      }
+
+      const raw = scanRes.parsed;
+      const ownDomain = normalizeWebsiteDomain(websiteUrl.hostname);
+
+      const whatSells = typeof raw.whatSells === 'string' ? raw.whatSells.trim().slice(0, 300) : '';
+      const customers = typeof raw.customers === 'string' ? raw.customers.trim().slice(0, 300) : '';
+
+      const seenQuestions = new Set<string>();
+      const topQuestions: string[] = [];
+      if (Array.isArray(raw.topQuestions)) {
+        for (const item of raw.topQuestions) {
+          if (typeof item !== 'string') continue;
+          const clean = item.trim().slice(0, 180);
+          if (!clean) continue;
+          const key = clean.toLowerCase();
+          if (seenQuestions.has(key)) continue;
+          seenQuestions.add(key);
+          topQuestions.push(clean);
+          if (topQuestions.length >= 5) break;
+        }
+      }
+
+      const seenChannels = new Set<string>();
+      const channels: string[] = [];
+      if (Array.isArray(raw.channels)) {
+        for (const item of raw.channels) {
+          if (typeof item !== 'string') continue;
+          const clean = item.trim().slice(0, 80);
+          if (!clean) continue;
+          const key = clean.toLowerCase();
+          if (seenChannels.has(key)) continue;
+          seenChannels.add(key);
+          channels.push(clean);
+          if (channels.length >= 10) break;
+        }
+      }
+
+      const seenCompetitors = new Set<string>();
+      const competitors: string[] = [];
+      const addCompetitorDomain = (candidate: unknown) => {
+        if (competitors.length >= 5) return;
+        const domain = normalizeWebsiteDomain(candidate);
+        if (!domain || !/^[a-z0-9.-]+\.[a-z]{2,}$/.test(domain)) return;
+        if (ownDomain && (domain === ownDomain || domain.endsWith(`.${ownDomain}`))) return;
+        if (seenCompetitors.has(domain)) return;
+        seenCompetitors.add(domain);
+        competitors.push(domain);
+      };
+      if (Array.isArray(raw.competitors)) {
+        for (const item of raw.competitors) {
+          addCompetitorDomain(item);
+        }
+      }
+
+      const groundedSources: Array<{ url: string; title?: string }> = [];
+      const seenSources = new Set<string>();
+      for (const s of scanRes.groundedSources) {
+        const safeUrl = sanitizePublicHttpUrl(s?.url);
+        if (!safeUrl || seenSources.has(safeUrl)) continue;
+        seenSources.add(safeUrl);
+        groundedSources.push({
+          url: safeUrl,
+          ...(typeof s.title === 'string' && s.title.trim() ? { title: s.title.trim().slice(0, 200) } : {}),
+        });
+        if (groundedSources.length >= 20) break;
+      }
+
+      const keyFacts: Array<{
+        text: string;
+        category: string;
+        sourceUrl: string;
+        quote: string;
+      }> = [];
+      const seenFactTexts = new Set<string>();
+      if (Array.isArray(raw.keyFacts)) {
+        for (const item of raw.keyFacts) {
+          if (!isPlainObject(item)) continue;
+          const text = typeof item.text === 'string' ? item.text.trim().slice(0, 300) : '';
+          if (!text) continue;
+          const textKey = text.toLowerCase();
+          if (seenFactTexts.has(textKey)) continue;
+          const safeUrl = sanitizePublicHttpUrl(item.sourceUrl);
+          if (!safeUrl) continue;
+          const category =
+            typeof item.category === 'string' && VALID_MEMORY_CATEGORIES.has(item.category)
+              ? item.category
+              : 'About the business';
+          const quote = typeof item.quote === 'string' ? item.quote.trim().slice(0, 240) : '';
+          seenFactTexts.add(textKey);
+          keyFacts.push({
+            text,
+            category,
+            sourceUrl: safeUrl,
+            quote,
+          });
+          if (keyFacts.length >= 12) break;
+        }
+      }
+
+      if (!whatSells && !customers && channels.length === 0 && keyFacts.length === 0 && groundedSources.length === 0) {
+        res.status(422).json({ error: UNREADABLE_MSG });
+        return;
+      }
+
+      const resultData = {
+        whatSells,
+        customers,
+        topQuestions,
+        channels,
+        competitors,
+        keyFacts,
+        groundedSources,
+      };
+      setCachedResult(cacheKey, resultData);
+      res.json(resultData);
+    } catch {
+      res.status(422).json({ error: UNREADABLE_MSG });
     }
   });
 

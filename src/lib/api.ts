@@ -293,3 +293,42 @@ export async function apiGetUsage(): Promise<UsageInfo> {
   return parseResponse<UsageInfo>(res);
 }
 
+export interface ProfileScanKeyFact {
+  text: string;
+  category:
+    | 'About the business'
+    | 'Products and services'
+    | 'Customers'
+    | 'Claims we can make'
+    | 'Claims to avoid'
+    | 'Tone and style'
+    | 'Competitors'
+    | 'Important pages';
+  sourceUrl: string;
+  quote: string;
+}
+
+export interface ProfileScanResult {
+  whatSells: string;
+  customers: string;
+  topQuestions: string[];
+  channels: string[];
+  competitors: string[];
+  keyFacts: ProfileScanKeyFact[];
+  groundedSources: Array<{ url: string; title?: string }>;
+  cached?: boolean;
+}
+
+export async function apiScanBusinessProfile(params: {
+  businessName: string;
+  website: string;
+  country: string;
+}): Promise<ProfileScanResult> {
+  const res = await fetch('/api/profile/scan', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+  });
+  return parseResponse<ProfileScanResult>(res);
+}
+

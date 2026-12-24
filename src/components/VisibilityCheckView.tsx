@@ -6,17 +6,19 @@ import {
   Clock,
   Download,
   ExternalLink,
+  Globe,
   HelpCircle,
   Loader2,
   RotateCcw,
   Sparkles,
   TrendingUp,
 } from 'lucide-react';
-import { DEFAULT_MODEL } from '../../shared/specs.ts';
+import { DEFAULT_MODEL, isSafeHttpUrl } from '../../shared/specs.ts';
 import type { AiProvider, SearchProcessOutput } from '../../shared/specs.ts';
-import { apiEvaluateVisibility, apiRunAgent } from '../lib/api.ts';
+import { apiEvaluateVisibility, apiRunAgent, apiScanBusinessProfile } from '../lib/api.ts';
 import type { VisibilityMentionReport } from '../lib/api.ts';
 import {
+  addConfirmedMemoryFacts,
   addSuggestedMemoryFacts,
   clearBusinessProfile,
   getBusinessMemoryForAgents,
@@ -27,7 +29,7 @@ import {
   saveBusinessProfile,
   saveVisibilityLastView,
 } from '../lib/storage.ts';
-import type { BusinessProfile, SuggestedFactCandidate } from '../lib/storage.ts';
+import type { BusinessProfile, MemoryCategory, SuggestedFactCandidate } from '../lib/storage.ts';
 
 export type BudgetChoice = 'Nothing' | 'Under $50' | '$50 to $500' | 'More than $500';
 
@@ -128,7 +130,28 @@ export function VisibilityCheckView({
   const [budget, setBudget] = useState<BudgetChoice>(() => loadBusinessProfile()?.budget ?? 'Nothing');
 
   const [showProfileDetails, setShowProfileDetails] = useState<boolean>(() => !loadBusinessProfile());
+  const [showManualDetails, setShowManualDetails] = useState<boolean>(false);
   const [confirmClearSaved, setConfirmClearSaved] = useState(false);
+
+  const [scanningWebsite, setScanningWebsite] = useState(false);
+  const [scanError, setScanError] = useState<string | null>(null);
+  const [hasSavedFromScan, setHasSavedFromScan] = useState(false);
+  const [saveNotice, setSaveNotice] = useState<string | null>(null);
+  const [reviewData, setReviewData] = useState<{
+    whatSells: string;
+    customers: string;
+    questions: Array<{ id: string; text: string; keep: boolean }>;
+    channels: Array<{ id: string; text: string; keep: boolean }>;
+    competitors: Array<{ id: string; text: string; keep: boolean }>;
+    keyFacts: Array<{
+      id: string;
+      text: string;
+      category: MemoryCategory;
+      sourceUrl: string;
+      quote: string;
+      keep: boolean;
+    }>;
+  } | null>(null);
 
   const [busy, setBusy] = useState(false);
   const [busyLabel, setBusyLabel] = useState('');
@@ -228,9 +251,14 @@ export function VisibilityCheckView({
     setChannels('Search engines, directory listings, social media');
     setBudget('Under $50');
     setError(null);
+    setScanError(null);
+    setReviewData(null);
+    setHasSavedFromScan(false);
+    setSaveNotice(null);
     setIsExample(true);
     setExampleBanner('Example filled in. You can change anything before you start.');
     setShowProfileDetails(true);
+    setShowManualDetails(true);
     setConfirmClearSaved(false);
     setStep(1);
     saveVisibilityLastView({ showResult: false, recordId: null });
@@ -249,10 +277,15 @@ export function VisibilityCheckView({
     setChannels(profile.channels);
     setBudget(profile.budget);
     setError(null);
+    setScanError(null);
+    setReviewData(null);
+    setHasSavedFromScan(false);
+    setSaveNotice(null);
     setIsExample(false);
     setExampleBanner(null);
     setConfirmClearSaved(false);
     setShowProfileDetails(false);
+    setShowManualDetails(false);
     setStep(1);
   };
 
@@ -266,16 +299,154 @@ export function VisibilityCheckView({
     setChannels('');
     setBudget('Nothing');
     setError(null);
+    setScanError(null);
+    setReviewData(null);
+    setHasSavedFromScan(false);
+    setSaveNotice(null);
     setIsExample(false);
     setExampleBanner(null);
     setConfirmClearSaved(false);
     setShowProfileDetails(true);
+    setShowManualDetails(false);
   };
 
   const handleConfirmClearSaved = () => {
     clearBusinessProfile();
     setSavedProfile(null);
     handleClearForm();
+  };
+
+  const handleScanWebsite = async () => {
+    const cleanName = businessName.trim();
+    const cleanSite = website.trim();
+    const cleanCountry = country.trim();
+
+    if (!cleanName || !cleanSite || !cleanCountry) {
+      setScanError('Please enter your business name, website, and country first.');
+      setShowProfileDetails(true);
+      return;
+    }
+
+    setScanningWebsite(true);
+    setScanError(null);
+    setError(null);
+    setHasSavedFromScan(false);
+    setSaveNotice(null);
+
+    try {
+      const data = await apiScanBusinessProfile({
+        businessName: cleanName,
+        website: cleanSite,
+        country: cleanCountry,
+      });
+
+      setReviewData({
+        whatSells: data.whatSells || '',
+        customers: data.customers || '',
+        questions: (data.topQuestions || []).map((text) => ({
+          id: makeId('q'),
+          text,
+          keep: true,
+        })),
+        channels: (data.channels || []).map((text) => ({
+          id: makeId('ch'),
+          text,
+          keep: true,
+        })),
+        competitors: (data.competitors || []).map((text) => ({
+          id: makeId('comp'),
+          text,
+          keep: true,
+        })),
+        keyFacts: (data.keyFacts || []).map((fact) => ({
+          id: makeId('kf'),
+          text: fact.text,
+          category: fact.category,
+          sourceUrl: fact.sourceUrl,
+          quote: fact.quote,
+          keep: true,
+        })),
+      });
+      setIsExample(false);
+      setExampleBanner(null);
+    } catch (err) {
+      const rawMessage = err instanceof Error ? err.message : '';
+      const lower = rawMessage.toLowerCase();
+      if (lower.includes('free checks') || lower.includes('daily limit')) {
+        setScanError(rawMessage || "You have used today's free checks. Come back tomorrow.");
+      } else {
+        setScanError('We could not read your website. It may block automated reading. You can type your details instead.');
+      }
+      setShowManualDetails(true);
+    } finally {
+      setScanningWebsite(false);
+    }
+  };
+
+  const handleSaveReviewToBusiness = () => {
+    if (!reviewData) return;
+
+    const keptQuestions = reviewData.questions
+      .filter((q) => q.keep && q.text.trim())
+      .map((q) => q.text.trim());
+    const keptChannels = reviewData.channels
+      .filter((c) => c.keep && c.text.trim())
+      .map((c) => c.text.trim());
+    const keptCompetitors = reviewData.competitors
+      .filter((c) => c.keep && c.text.trim())
+      .map((c) => c.text.trim());
+    const keptFacts = reviewData.keyFacts
+      .filter((f) => f.keep && f.text.trim());
+
+    const nextProfile: BusinessProfile = {
+      businessName: businessName.trim(),
+      country: country.trim(),
+      website: website.trim(),
+      whatSells: reviewData.whatSells.trim(),
+      customers: reviewData.customers.trim(),
+      topQuestions: keptQuestions.slice(0, 5).join('\n'),
+      channels: keptChannels.join(', '),
+      budget,
+    };
+
+    setWhatSells(nextProfile.whatSells);
+    setCustomers(nextProfile.customers);
+    setTopQuestions(nextProfile.topQuestions);
+    setChannels(nextProfile.channels);
+
+    if (hasBusinessProfileContent(nextProfile)) {
+      saveBusinessProfile(nextProfile);
+      setSavedProfile(nextProfile);
+    }
+
+    const candidates: SuggestedFactCandidate[] = keptFacts.map((f) => ({
+      text: f.text.trim(),
+      category: f.category,
+      source: 'website',
+      sourceUrl: isSafeHttpUrl(f.sourceUrl) ? f.sourceUrl : undefined,
+      quote: f.quote.trim() || undefined,
+    }));
+
+    for (const domain of keptCompetitors) {
+      candidates.push({
+        text: `Competitor found in search: ${domain}`,
+        category: 'Competitors',
+        source: 'website',
+        sourceUrl: `https://${domain}`,
+      });
+    }
+
+    const added = candidates.length > 0 ? addConfirmedMemoryFacts(candidates) : { addedCount: 0 };
+
+    setReviewData(null);
+    setIsExample(false);
+    setExampleBanner(null);
+    setShowProfileDetails(false);
+    setShowManualDetails(false);
+    setHasSavedFromScan(true);
+    setSaveNotice(
+      `Saved to your business profile${added.addedCount > 0 ? ` and confirmed ${added.addedCount} ${added.addedCount === 1 ? 'fact' : 'facts'} in Business memory` : ''}.`
+    );
   };
 
   const handleRunCheck = async () => {
@@ -285,8 +456,14 @@ export function VisibilityCheckView({
       setStep(1);
       return;
     }
-    if (!whatSells.trim()) {
-      setError('Please describe what your startup sells.');
+    if (!website.trim()) {
+      setError('Please enter your website address.');
+      setShowProfileDetails(true);
+      setStep(1);
+      return;
+    }
+    if (!country.trim()) {
+      setError('Please enter your country or region.');
       setShowProfileDetails(true);
       setStep(1);
       return;
@@ -299,12 +476,14 @@ export function VisibilityCheckView({
     const searchQueries =
       questionQueries.length > 0
         ? [...questionQueries, brandQuery]
-        : [
-            country.trim()
-              ? `best ${whatSells.trim()} in ${country.trim()}`
-              : `best ${whatSells.trim()}`,
-            brandQuery,
-          ];
+        : whatSells.trim()
+          ? [
+              country.trim()
+                ? `best ${whatSells.trim()} in ${country.trim()}`
+                : `best ${whatSells.trim()}`,
+              brandQuery,
+            ]
+          : [brandQuery];
 
     setStep(3); // Working on it
     setBusy(true);
@@ -589,7 +768,7 @@ export function VisibilityCheckView({
         )}
       </div>
 
-      {/* Step 1: The 6 Questions Wizard */}
+      {/* Step 1: Set up from website & simplified form */}
       {effectiveStep === 1 && (
         <div className="card-rounded p-6 sm:p-8 bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 space-y-6">
           {error && (
@@ -610,10 +789,32 @@ export function VisibilityCheckView({
             </div>
           )}
 
+          {hasSavedFromScan && saveNotice && (
+            <div
+              role="status"
+              aria-live="polite"
+              className="p-4 rounded-xl bg-teal-50 dark:bg-teal-950/60 border border-teal-200 dark:border-teal-800 flex flex-wrap items-center justify-between gap-3"
+            >
+              <div className="flex items-center gap-2.5 text-sm font-medium text-teal-900 dark:text-teal-200">
+                <CheckCircle2 className="w-5 h-5 text-teal-700 dark:text-teal-400 shrink-0" aria-hidden="true" />
+                <span>{saveNotice}</span>
+              </div>
+              <button
+                type="button"
+                aria-label="Run my first AI visibility check"
+                onClick={handleRunCheck}
+                className="btn-accent text-xs px-4 py-2.5 shrink-0"
+              >
+                <span>Run my first check</span>
+                <ArrowRight className="w-4 h-4" aria-hidden="true" />
+              </button>
+            </div>
+          )}
+
           <div className="space-y-1">
             <div className="flex flex-wrap items-center gap-2">
               <h2 className="font-display text-xl font-bold text-stone-900 dark:text-stone-100">
-                Tell us about your business (6 quick questions)
+                Set up from your website
               </h2>
               {isExample && (
                 <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-amber-100 text-amber-800 border border-amber-300 dark:bg-amber-950/60 dark:text-amber-300 dark:border-amber-800">
@@ -622,7 +823,7 @@ export function VisibilityCheckView({
               )}
             </div>
             <p className="text-sm text-stone-600 dark:text-stone-400">
-              Every recommendation will respect your budget constraint.
+              Enter your business name, website, and country. We can read your site and suggest the rest for your review.
             </p>
           </div>
 
@@ -719,10 +920,19 @@ export function VisibilityCheckView({
             </div>
           )}
 
+          {scanError && (
+            <div
+              role="alert"
+              className="p-4 bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800 rounded-xl text-sm text-red-800 dark:text-red-300"
+            >
+              {scanError}
+            </div>
+          )}
+
           <div className="space-y-5">
             {(!savedProfile || isExample || showProfileDetails) && (
               <>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                   <div className="space-y-1.5">
                     <label htmlFor="vis-business-name" className="block text-xs font-semibold text-stone-700 dark:text-stone-300">
                       Business name <span className="text-red-600">*</span>
@@ -739,12 +949,28 @@ export function VisibilityCheckView({
                   </div>
 
                   <div className="space-y-1.5">
+                    <label htmlFor="vis-website" className="block text-xs font-semibold text-stone-700 dark:text-stone-300">
+                      Website <span className="text-red-600">*</span>
+                    </label>
+                    <input
+                      id="vis-website"
+                      type="text"
+                      required
+                      value={website}
+                      onChange={(e) => handleFieldChange('website', e.target.value)}
+                      placeholder="e.g. taskpulse.io"
+                      className="w-full px-4 py-3 text-sm rounded-xl border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-800 text-stone-900 dark:text-stone-100 focus:outline-none focus:border-teal-700 font-mono"
+                    />
+                  </div>
+
+                  <div className="space-y-1.5">
                     <label htmlFor="vis-country" className="block text-xs font-semibold text-stone-700 dark:text-stone-300">
-                      Country or region you sell in
+                      Country <span className="text-red-600">*</span>
                     </label>
                     <input
                       id="vis-country"
                       type="text"
+                      required
                       value={country}
                       onChange={(e) => handleFieldChange('country', e.target.value)}
                       placeholder="e.g. Canada"
@@ -753,83 +979,37 @@ export function VisibilityCheckView({
                   </div>
                 </div>
 
-                <div className="space-y-1.5">
-                  <label htmlFor="vis-sells" className="block text-xs font-semibold text-stone-700 dark:text-stone-300">
-                    1. What does your startup sell?
-                  </label>
-                  <input
-                    id="vis-sells"
-                    type="text"
-                    value={whatSells}
-                    onChange={(e) => handleFieldChange('whatSells', e.target.value)}
-                    placeholder="e.g. Simple Kanban project management software"
-                    className="w-full px-4 py-3 text-base rounded-xl border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-800 text-stone-900 dark:text-stone-100 focus:outline-none focus:border-teal-700"
-                  />
-                </div>
-
-                <div className="space-y-1.5">
-                  <label htmlFor="vis-customers" className="block text-xs font-semibold text-stone-700 dark:text-stone-300">
-                    2. Who are your customers?
-                  </label>
-                  <input
-                    id="vis-customers"
-                    type="text"
-                    value={customers}
-                    onChange={(e) => handleFieldChange('customers', e.target.value)}
-                    placeholder="e.g. Early-stage founders and remote engineering leads"
-                    className="w-full px-4 py-3 text-base rounded-xl border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-800 text-stone-900 dark:text-stone-100 focus:outline-none focus:border-teal-700"
-                  />
-                </div>
-
-                <div className="space-y-1.5">
-                  <label htmlFor="vis-website" className="block text-xs font-semibold text-stone-700 dark:text-stone-300">
-                    3. What is your website address? (optional)
-                  </label>
-                  <input
-                    id="vis-website"
-                    type="text"
-                    value={website}
-                    onChange={(e) => handleFieldChange('website', e.target.value)}
-                    placeholder="e.g. taskpulse.io"
-                    className="w-full px-4 py-3 text-base rounded-xl border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-800 text-stone-900 dark:text-stone-100 focus:outline-none focus:border-teal-700 font-mono text-sm"
-                  />
-                </div>
-              </>
-            )}
-
-            <div className="space-y-1.5">
-              <label htmlFor="vis-questions" className="block text-xs font-semibold text-stone-700 dark:text-stone-300">
-                4. What questions do customers ask? (one per line, up to 3)
-              </label>
-              <textarea
-                id="vis-questions"
-                rows={3}
-                value={topQuestions}
-                onChange={(e) => handleFieldChange('topQuestions', e.target.value)}
-                placeholder={'where can I buy nano silver\nbest nano silver brand in Canada\nis nano silver safe for skin care'}
-                className="w-full px-4 py-3 text-sm rounded-xl border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-800 text-stone-900 dark:text-stone-100 focus:outline-none focus:border-teal-700 resize-y"
-              />
-            </div>
-
-            {(!savedProfile || isExample || showProfileDetails) && (
-              <>
-                <div className="space-y-1.5">
-                  <label htmlFor="vis-channels" className="block text-xs font-semibold text-stone-700 dark:text-stone-300">
-                    5. Where do you promote yourself today?
-                  </label>
-                  <input
-                    id="vis-channels"
-                    type="text"
-                    value={channels}
-                    onChange={(e) => handleFieldChange('channels', e.target.value)}
-                    placeholder="e.g. Product Hunt, Twitter/X, GitHub"
-                    className="w-full px-4 py-3 text-base rounded-xl border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-800 text-stone-900 dark:text-stone-100 focus:outline-none focus:border-teal-700"
-                  />
+                <div className="flex flex-wrap items-center justify-between gap-3 p-4 rounded-xl bg-stone-50 dark:bg-stone-800/50 border border-stone-200 dark:border-stone-700">
+                  <div className="space-y-0.5 text-xs text-stone-600 dark:text-stone-400">
+                    <p className="font-semibold text-stone-900 dark:text-stone-100">
+                      Let Rectify Studio fill in your details automatically
+                    </p>
+                    <p>Uses 1 daily run. Results are cached for 24 hours. Nothing is saved until you review it.</p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={scanningWebsite}
+                    aria-label="Scan my website to fill business details"
+                    onClick={handleScanWebsite}
+                    className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-teal-700 hover:bg-teal-800 disabled:opacity-60 text-white text-sm font-semibold transition-colors shrink-0"
+                  >
+                    {scanningWebsite ? (
+                      <>
+                        <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+                        <span>Scanning website...</span>
+                      </>
+                    ) : (
+                      <>
+                        <Globe className="w-4 h-4" aria-hidden="true" />
+                        <span>Scan my website</span>
+                      </>
+                    )}
+                  </button>
                 </div>
 
                 <div className="space-y-2">
                   <label className="block text-xs font-semibold text-stone-700 dark:text-stone-300">
-                    6. What is your monthly marketing budget?
+                    What is your monthly marketing budget?
                   </label>
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                     {(['Nothing', 'Under $50', '$50 to $500', 'More than $500'] as BudgetChoice[]).map((b) => (
@@ -850,11 +1030,421 @@ export function VisibilityCheckView({
                     ))}
                   </div>
                 </div>
+              </>
+            )}
+
+            {/* Review what we found screen after website scan */}
+            {reviewData && (
+              <div className="p-5 sm:p-6 rounded-2xl border-2 border-teal-200 dark:border-teal-800 bg-teal-50/40 dark:bg-teal-950/25 space-y-5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="space-y-0.5">
+                    <h3 className="font-display text-lg font-bold text-stone-900 dark:text-stone-100">
+                      Review what we found
+                    </h3>
+                    <p className="text-xs text-stone-600 dark:text-stone-400">
+                      Edit, remove, or keep each item before saving. Website text is treated as plain data for your review.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    aria-label="Discard scanned suggestions"
+                    onClick={() => setReviewData(null)}
+                    className="px-3 py-1.5 text-xs font-semibold rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-900 text-stone-700 dark:text-stone-300 hover:bg-stone-50 transition-colors"
+                  >
+                    Discard
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div className="space-y-1.5">
+                    <label htmlFor="rev-what-sells" className="block text-xs font-semibold text-stone-700 dark:text-stone-300">
+                      What you sell
+                    </label>
+                    <input
+                      id="rev-what-sells"
+                      type="text"
+                      value={reviewData.whatSells}
+                      onChange={(e) => setReviewData((prev) => (prev ? { ...prev, whatSells: e.target.value } : prev))}
+                      placeholder="Not clearly stated on the site — type it here"
+                      className="w-full px-3.5 py-2.5 text-sm rounded-xl border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-900 text-stone-900 dark:text-stone-100 focus:outline-none focus:border-teal-700"
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <label htmlFor="rev-customers" className="block text-xs font-semibold text-stone-700 dark:text-stone-300">
+                      Customers
+                    </label>
+                    <input
+                      id="rev-customers"
+                      type="text"
+                      value={reviewData.customers}
+                      onChange={(e) => setReviewData((prev) => (prev ? { ...prev, customers: e.target.value } : prev))}
+                      placeholder="Not clearly stated on the site — type it here"
+                      className="w-full px-3.5 py-2.5 text-sm rounded-xl border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-900 text-stone-900 dark:text-stone-100 focus:outline-none focus:border-teal-700"
+                    />
+                  </div>
+                </div>
+
+                {/* Suggested customer questions */}
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-semibold text-stone-700 dark:text-stone-300">
+                      Questions customers ask
+                    </span>
+                    <button
+                      type="button"
+                      aria-label="Add a customer question"
+                      onClick={() =>
+                        setReviewData((prev) =>
+                          prev && prev.questions.length < 5
+                            ? { ...prev, questions: [...prev.questions, { id: makeId('q'), text: '', keep: true }] }
+                            : prev
+                        )
+                      }
+                      className="text-xs font-semibold text-teal-800 dark:text-teal-300 hover:underline"
+                    >
+                      + Add question
+                    </button>
+                  </div>
+                  {reviewData.questions.length === 0 ? (
+                    <p className="text-xs text-stone-500 dark:text-stone-400 italic">No questions suggested yet.</p>
+                  ) : (
+                    <div className="space-y-2">
+                      {reviewData.questions.map((q) => (
+                        <div
+                          key={q.id}
+                          className={`flex flex-wrap sm:flex-nowrap items-center gap-2 p-2.5 rounded-xl border bg-white dark:bg-stone-900 ${
+                            q.keep ? 'border-stone-200 dark:border-stone-700' : 'border-stone-200/70 opacity-60'
+                          }`}
+                        >
+                          <span className="px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide rounded-md bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 shrink-0">
+                            Suggested
+                          </span>
+                          <input
+                            type="text"
+                            aria-label="Suggested customer question"
+                            value={q.text}
+                            onChange={(e) =>
+                              setReviewData((prev) =>
+                                prev
+                                  ? {
+                                      ...prev,
+                                      questions: prev.questions.map((item) =>
+                                        item.id === q.id ? { ...item, text: e.target.value } : item
+                                      ),
+                                    }
+                                  : prev
+                              )
+                            }
+                            className="flex-1 min-w-[180px] px-2.5 py-1.5 text-sm rounded-lg border border-stone-200 dark:border-stone-700 bg-transparent text-stone-900 dark:text-stone-100 focus:outline-none focus:border-teal-700"
+                          />
+                          <button
+                            type="button"
+                            aria-label={q.keep ? 'Remove this question' : 'Keep this question'}
+                            onClick={() =>
+                              setReviewData((prev) =>
+                                prev
+                                  ? {
+                                      ...prev,
+                                      questions: prev.questions.map((item) =>
+                                        item.id === q.id ? { ...item, keep: !item.keep } : item
+                                      ),
+                                    }
+                                  : prev
+                              )
+                            }
+                            className={`px-2.5 py-1 text-xs font-semibold rounded-lg border shrink-0 transition-colors ${
+                              q.keep
+                                ? 'border-stone-300 dark:border-stone-700 text-stone-700 dark:text-stone-300 hover:bg-stone-50'
+                                : 'border-teal-300 bg-teal-50 text-teal-800 dark:bg-teal-950/60 dark:text-teal-300'
+                            }`}
+                          >
+                            {q.keep ? 'Remove' : 'Keep'}
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {/* Channels found */}
+                <div className="space-y-2">
+                  <span className="block text-xs font-semibold text-stone-700 dark:text-stone-300">
+                    Where you promote (social links found on your site)
+                  </span>
+                  {reviewData.channels.length === 0 ? (
+                    <p className="text-xs text-stone-500 dark:text-stone-400 italic">No social links were found on the site.</p>
+                  ) : (
+                    <div className="flex flex-wrap gap-2">
+                      {reviewData.channels.map((ch) => (
+                        <div
+                          key={ch.id}
+                          className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border bg-white dark:bg-stone-900 text-xs ${
+                            ch.keep ? 'border-stone-200 dark:border-stone-700 text-stone-800 dark:text-stone-200' : 'border-stone-200 opacity-50 line-through'
+                          }`}
+                        >
+                          <input
+                            type="text"
+                            aria-label="Channel name"
+                            value={ch.text}
+                            onChange={(e) =>
+                              setReviewData((prev) =>
+                                prev
+                                  ? {
+                                      ...prev,
+                                      channels: prev.channels.map((item) =>
+                                        item.id === ch.id ? { ...item, text: e.target.value } : item
+                                      ),
+                                    }
+                                  : prev
+                              )
+                            }
+                            className="w-28 bg-transparent focus:outline-none"
+                          />
+                          <button
+                            type="button"
+                            aria-label={ch.keep ? `Remove channel ${ch.text}` : `Keep channel ${ch.text}`}
+                            onClick={() =>
+                              setReviewData((prev) =>
+                                prev
+                                  ? {
+                                      ...prev,
+                                      channels: prev.channels.map((item) =>
+                                        item.id === ch.id ? { ...item, keep: !item.keep } : item
+                                      ),
+                                    }
+                                  : prev
+                              )
+                            }
+                            className="font-semibold text-teal-800 dark:text-teal-300 hover:underline"
+                          >
+                            {ch.keep ? 'Remove' : 'Keep'}
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {/* Competitors found */}
+                <div className="space-y-2">
+                  <span className="block text-xs font-semibold text-stone-700 dark:text-stone-300">
+                    Competitors found in search results (up to 5)
+                  </span>
+                  {reviewData.competitors.length === 0 ? (
+                    <p className="text-xs text-stone-500 dark:text-stone-400 italic">No competitor domains found.</p>
+                  ) : (
+                    <div className="flex flex-wrap gap-2">
+                      {reviewData.competitors.map((comp) => (
+                        <div
+                          key={comp.id}
+                          className={`inline-flex items-center gap-2 px-2.5 py-1.5 rounded-lg border bg-white dark:bg-stone-900 text-xs font-mono ${
+                            comp.keep ? 'border-stone-200 dark:border-stone-700 text-stone-800 dark:text-stone-200' : 'border-stone-200 opacity-50 line-through'
+                          }`}
+                        >
+                          <span>{comp.text}</span>
+                          <button
+                            type="button"
+                            aria-label={comp.keep ? `Remove competitor ${comp.text}` : `Keep competitor ${comp.text}`}
+                            onClick={() =>
+                              setReviewData((prev) =>
+                                prev
+                                  ? {
+                                      ...prev,
+                                      competitors: prev.competitors.map((item) =>
+                                        item.id === comp.id ? { ...item, keep: !item.keep } : item
+                                      ),
+                                    }
+                                  : prev
+                              )
+                            }
+                            className="font-sans font-semibold text-teal-800 dark:text-teal-300 hover:underline"
+                          >
+                            {comp.keep ? 'Remove' : 'Keep'}
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {/* Key facts with quote and source URL */}
+                <div className="space-y-2">
+                  <span className="block text-xs font-semibold text-stone-700 dark:text-stone-300">
+                    Key facts to confirm in Business memory ({reviewData.keyFacts.filter((f) => f.keep).length} kept)
+                  </span>
+                  {reviewData.keyFacts.length === 0 ? (
+                    <p className="text-xs text-stone-500 dark:text-stone-400 italic">No verifiable facts with quotes were extracted.</p>
+                  ) : (
+                    <div className="space-y-2.5">
+                      {reviewData.keyFacts.map((fact) => (
+                        <div
+                          key={fact.id}
+                          className={`p-3.5 rounded-xl border bg-white dark:bg-stone-900 space-y-2 ${
+                            fact.keep ? 'border-stone-200 dark:border-stone-700' : 'border-stone-200/60 opacity-55'
+                          }`}
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="text-[11px] font-semibold text-teal-800 dark:text-teal-300">
+                              {fact.category}
+                            </span>
+                            <button
+                              type="button"
+                              aria-label={fact.keep ? 'Remove this fact' : 'Keep this fact'}
+                              onClick={() =>
+                                setReviewData((prev) =>
+                                  prev
+                                    ? {
+                                        ...prev,
+                                        keyFacts: prev.keyFacts.map((item) =>
+                                          item.id === fact.id ? { ...item, keep: !item.keep } : item
+                                        ),
+                                      }
+                                    : prev
+                                )
+                              }
+                              className={`px-2.5 py-1 text-xs font-semibold rounded-lg border transition-colors ${
+                                fact.keep
+                                  ? 'border-stone-300 dark:border-stone-700 text-stone-700 dark:text-stone-300 hover:bg-stone-50'
+                                  : 'border-teal-300 bg-teal-50 text-teal-800 dark:bg-teal-950/60 dark:text-teal-300'
+                              }`}
+                            >
+                              {fact.keep ? 'Remove' : 'Keep'}
+                            </button>
+                          </div>
+                          <input
+                            type="text"
+                            aria-label="Key fact text"
+                            value={fact.text}
+                            onChange={(e) =>
+                              setReviewData((prev) =>
+                                prev
+                                  ? {
+                                      ...prev,
+                                      keyFacts: prev.keyFacts.map((item) =>
+                                        item.id === fact.id ? { ...item, text: e.target.value } : item
+                                      ),
+                                    }
+                                  : prev
+                              )
+                            }
+                            className="w-full px-3 py-1.5 text-sm rounded-lg border border-stone-200 dark:border-stone-700 bg-transparent text-stone-900 dark:text-stone-100 focus:outline-none focus:border-teal-700"
+                          />
+                          {fact.quote && (
+                            <blockquote className="pl-3 border-l-2 border-stone-300 dark:border-stone-600 text-xs italic text-stone-600 dark:text-stone-400">
+                              "{fact.quote}"
+                            </blockquote>
+                          )}
+                          {isSafeHttpUrl(fact.sourceUrl) && (
+                            <a
+                              href={fact.sourceUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1 text-[11px] font-mono text-teal-700 dark:text-teal-400 hover:underline break-all"
+                            >
+                              <ExternalLink className="w-3 h-3 shrink-0" aria-hidden="true" />
+                              <span>{fact.sourceUrl}</span>
+                            </a>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                <div className="pt-2 flex flex-wrap items-center justify-end gap-2">
+                  <button
+                    type="button"
+                    aria-label="Save reviewed details to my business"
+                    onClick={handleSaveReviewToBusiness}
+                    className="btn-accent"
+                  >
+                    <CheckCircle2 className="w-4 h-4" aria-hidden="true" />
+                    <span>Save to my business</span>
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* Customer questions always visible and editable */}
+            {!reviewData && (
+              <div className="space-y-1.5">
+                <label htmlFor="vis-questions" className="block text-xs font-semibold text-stone-700 dark:text-stone-300">
+                  Questions customers ask (one per line, optional — auto-filled when you scan)
+                </label>
+                <textarea
+                  id="vis-questions"
+                  rows={3}
+                  value={topQuestions}
+                  onChange={(e) => handleFieldChange('topQuestions', e.target.value)}
+                  placeholder={'where can I buy nano silver\nbest nano silver brand in Canada\nis nano silver safe for skin care'}
+                  className="w-full px-4 py-3 text-sm rounded-xl border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-800 text-stone-900 dark:text-stone-100 focus:outline-none focus:border-teal-700 resize-y"
+                />
+              </div>
+            )}
+
+            {/* Optional manual details toggle (always open when editing, after failed scan, or when viewing example) */}
+            {!reviewData && (!savedProfile || isExample || showProfileDetails) && (
+              <div className="space-y-4">
+                <button
+                  type="button"
+                  aria-expanded={showManualDetails}
+                  aria-label={showManualDetails ? 'Hide manual business details' : 'Edit or type business details manually'}
+                  onClick={() => setShowManualDetails((prev) => !prev)}
+                  className="text-xs font-semibold text-teal-800 dark:text-teal-300 hover:underline"
+                >
+                  {showManualDetails ? 'Hide manual details' : 'Type or edit details manually (optional)'}
+                </button>
+
+                {showManualDetails && (
+                  <div className="space-y-4 pt-1">
+                    <div className="space-y-1.5">
+                      <label htmlFor="vis-sells" className="block text-xs font-semibold text-stone-700 dark:text-stone-300">
+                        What you sell
+                      </label>
+                      <input
+                        id="vis-sells"
+                        type="text"
+                        value={whatSells}
+                        onChange={(e) => handleFieldChange('whatSells', e.target.value)}
+                        placeholder="e.g. Simple Kanban project management software"
+                        className="w-full px-4 py-3 text-base rounded-xl border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-800 text-stone-900 dark:text-stone-100 focus:outline-none focus:border-teal-700"
+                      />
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <label htmlFor="vis-customers" className="block text-xs font-semibold text-stone-700 dark:text-stone-300">
+                        Customers
+                      </label>
+                      <input
+                        id="vis-customers"
+                        type="text"
+                        value={customers}
+                        onChange={(e) => handleFieldChange('customers', e.target.value)}
+                        placeholder="e.g. Early-stage founders and remote engineering leads"
+                        className="w-full px-4 py-3 text-base rounded-xl border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-800 text-stone-900 dark:text-stone-100 focus:outline-none focus:border-teal-700"
+                      />
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <label htmlFor="vis-channels" className="block text-xs font-semibold text-stone-700 dark:text-stone-300">
+                        Where you promote
+                      </label>
+                      <input
+                        id="vis-channels"
+                        type="text"
+                        value={channels}
+                        onChange={(e) => handleFieldChange('channels', e.target.value)}
+                        placeholder="e.g. Product Hunt, Twitter/X, GitHub"
+                        className="w-full px-4 py-3 text-base rounded-xl border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-800 text-stone-900 dark:text-stone-100 focus:outline-none focus:border-teal-700"
+                      />
+                    </div>
+                  </div>
+                )}
 
                 <p className="text-xs text-stone-500 dark:text-stone-400">
                   Saved only in this browser on this device.
                 </p>
-              </>
+              </div>
             )}
           </div>
 
