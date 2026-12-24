@@ -6,6 +6,7 @@ import type {
   OrchestratorOutput,
   SearchProcessOutput,
 } from '../../shared/specs.ts';
+import { getProviderDisplayName } from '../lib/aiProviders.ts';
 import { CodeBlock, JsonViewer, SafeLink, formatDuration, statusTone } from './JsonViewer.tsx';
 
 export function AgentOutputView({
@@ -53,7 +54,7 @@ export function AgentOutputView({
             <>
               <span aria-hidden="true" className="text-slate-300">·</span>
               <span className="font-medium text-slate-700">
-                {result.provider === 'puter' ? 'Answered with Puter' : 'Answered with Gemini'}
+                Answered with {getProviderDisplayName(result.provider)}
               </span>
             </>
           )}

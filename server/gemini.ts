@@ -290,6 +290,12 @@ function getHttpStatus(err: unknown): number | undefined {
   return e.status ?? e.statusCode ?? (typeof e.code === 'number' ? e.code : undefined);
 }
 
+export function isGeminiRateLimitError(err: unknown): boolean {
+  const status = getHttpStatus(err);
+  const rawMessage = err instanceof Error ? err.message : String(err);
+  return status === 429 || /RESOURCE_EXHAUSTED/i.test(rawMessage);
+}
+
 function formatGeminiError(err: unknown): string {
   const status = getHttpStatus(err);
   const rawMessage = err instanceof Error ? err.message : String(err);
@@ -299,8 +305,8 @@ function formatGeminiError(err: unknown): string {
   if (status === 400 && /API_KEY_INVALID/i.test(rawMessage)) {
     return 'Gemini API key is invalid (400). Verify your key in Settings > Secrets.';
   }
-  if (status === 429 || /RESOURCE_EXHAUSTED/i.test(rawMessage)) {
-    return 'Gemini API rate limit or quota exceeded (429). Wait briefly or use a billing-enabled key in Settings > Secrets.';
+  if (isGeminiRateLimitError(err)) {
+    return 'The AI is busy right now. Please try again in a minute.';
   }
   if (status === 404 || /NOT_FOUND/i.test(rawMessage)) {
     return `Selected Gemini model was not found (404): ${rawMessage}`;
@@ -327,7 +333,7 @@ async function createInteractionWithBackoff(
       return interaction as unknown as { output_text?: string; steps?: unknown[] };
     } catch (err) {
       const status = getHttpStatus(err);
-      if (attempt < maxTransportRetries && (status === 429 || (status !== undefined && status >= 500))) {
+      if (attempt < maxTransportRetries && status !== undefined && status >= 500) {
         attempt += 1;
         await sleep(600 * attempt);
         continue;
@@ -534,6 +540,8 @@ export async function runAgent(options: RunAgentOptions): Promise<AgentRunResult
         provider: 'gemini',
       };
     } catch (err) {
+      const rateLimited = isGeminiRateLimitError(err);
+      const rawMessage = err instanceof Error ? err.message : String(err);
       return {
         agentId,
         model,
@@ -552,6 +560,7 @@ export async function runAgent(options: RunAgentOptions): Promise<AgentRunResult
         temperatureApplied,
         provider: 'gemini',
         error: formatGeminiError(err),
+        ...(rateLimited ? { rateLimited: true, technicalError: rawMessage } : {}),
       };
     }
   }
@@ -661,6 +670,8 @@ export interface RawProfileScanResult {
   groundedSources: GroundedSource[];
   rawText: string;
   error?: string;
+  rateLimited?: boolean;
+  technicalError?: string;
 }
 
 export async function scanBusinessProfile(params: {
@@ -755,12 +766,15 @@ export async function scanBusinessProfile(params: {
       rawText,
     };
   } catch (err) {
+    const rateLimited = isGeminiRateLimitError(err);
+    const rawMessage = err instanceof Error ? err.message : String(err);
     return {
       ok: false,
       parsed: null,
       groundedSources: [],
       rawText: '',
       error: formatGeminiError(err),
+      ...(rateLimited ? { rateLimited: true, technicalError: rawMessage } : {}),
     };
   }
 }

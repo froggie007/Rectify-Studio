@@ -4,16 +4,27 @@ import {
   Smartphone,
   Monitor,
   Copy,
+  Download,
   ClipboardCheck,
   ExternalLink,
   HelpCircle,
   ChevronDown,
   ChevronUp,
   FileText,
+  Share2,
   Sparkles,
   BookOpen,
 } from 'lucide-react';
-import type { ApprovalRecord, PipelineRun, RectificationAction } from '../../shared/specs.ts';
+import type { ApprovalRecord, ApprovalState, LocalPageMeta, PipelineRun, RectificationAction } from '../../shared/specs.ts';
+import {
+  buildFullHtmlDocument,
+  buildLocalBusinessJsonLd,
+  buildPlainPageText,
+  buildWordPressHtmlSnippet,
+  downloadHtmlFile,
+  shareOrCopyText,
+  slugifyFilename,
+} from '../lib/localPages.ts';
 
 interface PreviewableItem {
   id: string;
@@ -24,6 +35,8 @@ interface PreviewableItem {
   targetDomain?: string | null;
   targetUrl?: string | null;
   actionType?: string;
+  localPage?: LocalPageMeta;
+  state?: ApprovalState;
 }
 
 export function PreviewView({
@@ -50,6 +63,8 @@ export function PreviewView({
       targetDomain: apr.targetDomain,
       targetUrl: apr.action.target_url,
       actionType: apr.action.action,
+      localPage: apr.localPage,
+      state: apr.state,
     });
   }
 
@@ -192,8 +207,66 @@ export function PreviewView({
             className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-xl bg-teal-50 dark:bg-teal-950/60 text-teal-800 dark:text-teal-300 border border-teal-200 dark:border-teal-800 hover:bg-teal-100 transition-colors"
           >
             {copied ? <ClipboardCheck className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-            <span>{copied ? 'Copied!' : 'Copy text'}</span>
+            <span>{copied ? 'Copied!' : currentItem.localPage ? 'Copy page text' : 'Copy text'}</span>
           </button>
+
+          {currentItem.localPage && (
+            <>
+              <button
+                type="button"
+                onClick={() =>
+                  handleCopyText(
+                    buildWordPressHtmlSnippet({
+                      title: currentItem.title,
+                      content: currentItem.content,
+                      citations: currentItem.citations,
+                      meta: currentItem.localPage!,
+                    })
+                  )
+                }
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-xl border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-800 text-stone-700 dark:text-stone-300 hover:bg-stone-50 dark:hover:bg-stone-700 transition-colors"
+              >
+                <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Copy as HTML for WordPress</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const html = buildFullHtmlDocument({
+                    title: currentItem.title,
+                    content: currentItem.content,
+                    citations: currentItem.citations,
+                    meta: currentItem.localPage!,
+                  });
+                  const file = slugifyFilename(
+                    `${currentItem.localPage!.service}-${currentItem.localPage!.town}-${currentItem.localPage!.province}`
+                  );
+                  downloadHtmlFile(file, html);
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-xl border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-800 text-stone-700 dark:text-stone-300 hover:bg-stone-50 dark:hover:bg-stone-700 transition-colors"
+              >
+                <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Download as HTML file</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  void shareOrCopyText({
+                    title: currentItem.title,
+                    text: buildPlainPageText({
+                      title: currentItem.title,
+                      content: currentItem.content,
+                      citations: currentItem.citations,
+                    }),
+                  });
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-xl border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-800 text-stone-700 dark:text-stone-300 hover:bg-stone-50 dark:hover:bg-stone-700 transition-colors"
+              >
+                <Share2 className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Share</span>
+              </button>
+            </>
+          )}
         </div>
       </div>
 
@@ -261,9 +334,14 @@ export function PreviewView({
         {activeTab === 'web' && (
           <article className="card-rounded p-6 sm:p-10 bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 space-y-6">
             <div className="space-y-3 border-b border-stone-200 dark:border-stone-800 pb-6">
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                {currentItem.localPage && currentItem.state !== 'approved' && (
+                  <span className="px-2.5 py-0.5 rounded-full text-xs font-bold bg-amber-100 text-amber-900 dark:bg-amber-950 dark:text-amber-200">
+                    Draft: needs your approval
+                  </span>
+                )}
                 <span className="px-2.5 py-0.5 rounded-full text-xs font-bold uppercase tracking-wider bg-teal-100 text-teal-800 dark:bg-teal-950 dark:text-teal-300">
-                  {currentItem.actionType || 'Blog Post / FAQ'}
+                  {currentItem.localPage ? 'Local page' : currentItem.actionType || 'Blog Post / FAQ'}
                 </span>
                 <span className="text-xs text-stone-500 font-mono">{currentItem.targetDomain || 'website.com'}</span>
               </div>
@@ -362,9 +440,15 @@ export function PreviewView({
             </div>
 
             <div className="p-4 rounded-xl bg-stone-50 dark:bg-stone-800/60 border border-stone-200 dark:border-stone-700 space-y-3 text-xs font-mono">
-              <p><strong>Type:</strong> FAQPage / Article</p>
+              <p><strong>Type:</strong> {currentItem.localPage ? 'LocalBusiness' : 'FAQPage / Article'}</p>
               <p><strong>Headline:</strong> {currentItem.title}</p>
               <p><strong>Publisher:</strong> {currentItem.targetDomain || 'Brand'}</p>
+              {currentItem.localPage && (
+                <p>
+                  <strong>Area served:</strong> {currentItem.localPage.town}
+                  {currentItem.localPage.province ? `, ${currentItem.localPage.province}` : ''}
+                </p>
+              )}
               <p><strong>Source Count:</strong> {currentItem.citations.length} verified citations</p>
             </div>
 
@@ -381,22 +465,24 @@ export function PreviewView({
               {showTechDetails && (
                 <div className="mt-4 p-4 rounded-xl bg-stone-900 text-stone-100 text-xs font-mono overflow-x-auto whitespace-pre leading-relaxed">
                   {JSON.stringify(
-                    {
-                      "@context": "https://schema.org",
-                      "@type": "FAQPage",
-                      "mainEntity": {
-                        "@type": "Question",
-                        "name": currentItem.title,
-                        "acceptedAnswer": {
-                          "@type": "Answer",
-                          "text": currentItem.content,
+                    currentItem.localPage
+                      ? buildLocalBusinessJsonLd(currentItem.localPage)
+                      : {
+                          "@context": "https://schema.org",
+                          "@type": "FAQPage",
+                          "mainEntity": {
+                            "@type": "Question",
+                            "name": currentItem.title,
+                            "acceptedAnswer": {
+                              "@type": "Answer",
+                              "text": currentItem.content,
+                            },
+                          },
+                          "publisher": {
+                            "@type": "Organization",
+                            "name": currentItem.targetDomain || 'Startup',
+                          },
                         },
-                      },
-                      "publisher": {
-                        "@type": "Organization",
-                        "name": currentItem.targetDomain || 'Startup',
-                      },
-                    },
                     null,
                     2
                   )}

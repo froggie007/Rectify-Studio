@@ -26,7 +26,8 @@ import type {
 import { verifyPublishGate } from './shared/validator.ts';
 import { BUILT_IN_EVALS, evaluateCase } from './shared/evals.ts';
 import type { EvalCase, EvalRunResult } from './shared/evals.ts';
-import { buildAgentPrompt, runAgent, scanBusinessProfile, validateAgentRawOutput } from './server/gemini.ts';
+import { buildAgentPrompt, isGeminiRateLimitError, runAgent, scanBusinessProfile, validateAgentRawOutput } from './server/gemini.ts';
+import { registerV1ApiRoutes } from './server/v1Api.ts';
 import { GoogleGenAI } from '@google/genai';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -118,6 +119,15 @@ async function startServer(): Promise<void> {
     }
     record.count += 1;
     return { allowed: true, runsLeft: DAILY_LIMIT - record.count, runsUsed: record.count };
+  }
+
+  function decrementUsage(ip: string): void {
+    const today = getTodayString();
+    const record = usageStore.get(ip);
+    if (!record || record.date !== today) return;
+    if (record.count > 0) {
+      record.count -= 1;
+    }
   }
 
   function getVisitorUsage(ip: string): { runsUsed: number; runsLimit: number; runsLeft: number } {
@@ -811,6 +821,16 @@ Rules:
       setCachedResult(cacheKey, resultData);
       res.json(resultData);
     } catch (err) {
+      if (isGeminiRateLimitError(err)) {
+        decrementUsage(ip);
+        res.status(429).json({
+          error: 'The AI is busy right now. Please try again in a minute.',
+          busy: true,
+          retryable: true,
+          technicalError: err instanceof Error ? err.message : String(err),
+        });
+        return;
+      }
       res.status(500).json({ error: err instanceof Error ? err.message : 'Evaluation failed' });
     }
   });
@@ -891,6 +911,16 @@ Rules:
       });
 
       if (!scanRes.ok || !scanRes.parsed) {
+        if (scanRes.rateLimited) {
+          decrementUsage(ip);
+          res.status(429).json({
+            error: 'The AI is busy right now. Please try again in a minute.',
+            busy: true,
+            retryable: true,
+            technicalError: scanRes.technicalError,
+          });
+          return;
+        }
         res.status(422).json({ error: UNREADABLE_MSG });
         return;
       }
@@ -1009,7 +1039,17 @@ Rules:
       };
       setCachedResult(cacheKey, resultData);
       res.json(resultData);
-    } catch {
+    } catch (err) {
+      if (isGeminiRateLimitError(err)) {
+        decrementUsage(ip);
+        res.status(429).json({
+          error: 'The AI is busy right now. Please try again in a minute.',
+          busy: true,
+          retryable: true,
+          technicalError: err instanceof Error ? err.message : String(err),
+        });
+        return;
+      }
       res.status(422).json({ error: UNREADABLE_MSG });
     }
   });
@@ -1146,9 +1186,29 @@ Rules:
         fixture,
         maxRetries,
       });
+      if (result.rateLimited) {
+        decrementUsage(ip);
+        res.status(429).json({
+          error: 'The AI is busy right now. Please try again in a minute.',
+          busy: true,
+          retryable: true,
+          technicalError: result.technicalError,
+        });
+        return;
+      }
       setCachedResult(cacheKey, result);
       res.json(result);
     } catch (err) {
+      if (isGeminiRateLimitError(err)) {
+        decrementUsage(ip);
+        res.status(429).json({
+          error: 'The AI is busy right now. Please try again in a minute.',
+          busy: true,
+          retryable: true,
+          technicalError: err instanceof Error ? err.message : String(err),
+        });
+        return;
+      }
       res.status(500).json({
         error: err instanceof Error ? err.message : 'Unexpected error while running agent.',
       });
@@ -1635,6 +1695,21 @@ Rules:
       ? db.prepare('SELECT * FROM audit WHERE user_id = ? ORDER BY ts DESC LIMIT 200').all(userId)
       : db.prepare('SELECT * FROM audit ORDER BY ts DESC LIMIT 200').all();
     res.json({ audit: rows });
+  });
+
+  registerV1ApiRoutes(app, {
+    getTodayString,
+    getCachedResult,
+    setCachedResult,
+    isGeminiRateLimitError,
+    scanBusinessProfile,
+    runAgent,
+    analyzeVisibilityMentions,
+    buildVisibilityPrompt,
+    sanitizeVisibilityAreas,
+    sanitizeWebsiteInputUrl,
+    sanitizePublicHttpUrl,
+    normalizeWebsiteDomain,
   });
 
   // Reject unknown API routes with JSON 404

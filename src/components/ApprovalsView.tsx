@@ -5,7 +5,9 @@ import {
   ChevronUp,
   ClipboardCheck,
   Copy,
+  Download,
   ExternalLink,
+  Share2,
   ShieldCheck,
   Trash2,
   Eye,
@@ -13,6 +15,14 @@ import {
 import type { ApprovalRecord, ApprovalState } from '../../shared/specs.ts';
 import { addSuggestedMemoryFacts } from '../lib/storage.ts';
 import type { MemoryCategory } from '../lib/storage.ts';
+import {
+  buildFullHtmlDocument,
+  buildPlainPageText,
+  buildWordPressHtmlSnippet,
+  downloadHtmlFile,
+  shareOrCopyText,
+  slugifyFilename,
+} from '../lib/localPages.ts';
 import { SafeLink } from './JsonViewer.tsx';
 
 export function ApprovalsView({
@@ -205,13 +215,22 @@ export function ApprovalsView({
                             : 'bg-amber-100 text-amber-800 dark:bg-amber-950/80 dark:text-amber-300'
                       }`}
                     >
-                      {item.state}
+                      {item.localPage && item.state === 'pending'
+                        ? 'Draft: needs your approval'
+                        : item.state}
                     </span>
+                    {item.localPage && item.action.content?.toLowerCase().includes('needs your local details') && (
+                      <span className="px-2.5 py-0.5 rounded-full text-xs font-bold bg-orange-100 text-orange-900 dark:bg-orange-950/80 dark:text-orange-200">
+                        Needs your local details
+                      </span>
+                    )}
                     <span className="text-xs text-stone-500 font-mono">{item.targetDomain || 'General'}</span>
                   </div>
 
                   <h2 className="font-display font-bold text-stone-900 dark:text-stone-100 text-xl">
-                    {plainTitle}
+                    {item.localPage
+                      ? `Local page: ${item.action.title || `${item.localPage.service} in ${item.localPage.town}`}`
+                      : plainTitle}
                   </h2>
                 </div>
 
@@ -278,6 +297,84 @@ export function ApprovalsView({
                   <div className="p-4 rounded-xl bg-stone-50 dark:bg-stone-800/60 border border-stone-200 dark:border-stone-700 font-mono text-xs text-stone-800 dark:text-stone-200 whitespace-pre-wrap leading-relaxed max-h-60 overflow-y-auto">
                     {item.action.content}
                   </div>
+                  {item.localPage && (
+                    <div className="flex flex-wrap items-center gap-2 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const txt = buildPlainPageText({
+                            title: item.action.title || '',
+                            content: item.action.content || '',
+                            citations: item.action.citations,
+                          });
+                          handleCopyText(`lp-plain-${item.id}`, txt);
+                        }}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-800 text-stone-700 dark:text-stone-300 hover:bg-stone-50 dark:hover:bg-stone-700 transition-colors"
+                      >
+                        <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>{copiedId === `lp-plain-${item.id}` ? 'Copied!' : 'Copy page text'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const html = buildWordPressHtmlSnippet({
+                            title: item.action.title || '',
+                            content: item.action.content || '',
+                            citations: item.action.citations,
+                            meta: item.localPage!,
+                          });
+                          handleCopyText(`lp-wp-${item.id}`, html);
+                        }}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-800 text-stone-700 dark:text-stone-300 hover:bg-stone-50 dark:hover:bg-stone-700 transition-colors"
+                      >
+                        <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>{copiedId === `lp-wp-${item.id}` ? 'Copied HTML!' : 'Copy as HTML for WordPress'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const html = buildFullHtmlDocument({
+                            title: item.action.title || '',
+                            content: item.action.content || '',
+                            citations: item.action.citations,
+                            meta: item.localPage!,
+                          });
+                          const file = slugifyFilename(
+                            `${item.localPage!.service}-${item.localPage!.town}-${item.localPage!.province}`
+                          );
+                          downloadHtmlFile(file, html);
+                        }}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-800 text-stone-700 dark:text-stone-300 hover:bg-stone-50 dark:hover:bg-stone-700 transition-colors"
+                      >
+                        <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>Download as HTML file</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const txt = buildPlainPageText({
+                            title: item.action.title || '',
+                            content: item.action.content || '',
+                            citations: item.action.citations,
+                          });
+                          const mode = await shareOrCopyText({
+                            title: item.action.title || 'Local page draft',
+                            text: txt,
+                          });
+                          setConfirmationMessage(
+                            mode === 'shared'
+                              ? 'Shared draft.'
+                              : 'Sharing is not supported here, so the text was copied.'
+                          );
+                          setTimeout(() => setConfirmationMessage(null), 3500);
+                        }}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-800 text-stone-700 dark:text-stone-300 hover:bg-stone-50 dark:hover:bg-stone-700 transition-colors"
+                      >
+                        <Share2 className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>Share</span>
+                      </button>
+                    </div>
+                  )}
                 </div>
               )}
 

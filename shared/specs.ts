@@ -2,7 +2,7 @@ export type AgentId = 'orchestrator' | 'search_process' | 'content_rectify';
 export type CredentialMode = 'server_key' | 'byok' | 'none';
 export type ThinkingLevel = 'minimal' | 'low' | 'medium' | 'high';
 export type ToolMode = 'live' | 'fixture';
-export type AiProvider = 'puter' | 'gemini';
+export type AiProvider = 'puter' | 'openai' | 'anthropic' | 'gemini_byok' | 'custom' | 'gemini';
 
 export type ModelId = 'gemini-helium' | 'gemini-3.5-flash-lite' | 'gemini-4-hydrogen';
 
@@ -144,6 +144,21 @@ BUSINESS MEMORY RULES:
 - Label any claim that comes only from business_memory as "owner-provided" in the output.
 - Never write anything that matches a "Claims to avoid" fact.
 - If a search finding conflicts with a memory fact, flag the conflict for the owner's review in rationale or summary instead of overriding either side.
+
+LOCAL PAGES RULES (apply ONLY when local_pages_request is present in the input):
+- Emit one "create_post" action per town in local_pages_request.towns, setting requires_approval to true.
+- Use ONLY facts from search_report.findings (with their real source URLs), business_memory, and the owner's per-town local_details (marked as owner-provided). NEVER invent facts, reviews, ratings, prices, years in business, or licences.
+- If a town does not have enough real local facts from search findings or owner local_details, do NOT pad the page. Put "Needs your local details" at the top of that action's content and list exactly which details are missing (for example: neighbourhoods served, travel time, anonymised local job example, or a real customer review with permission).
+- Strictly follow every "Claims to avoid" fact in business_memory.
+- Structure each town page in markdown with:
+  1. Title (in the action title field)
+  2. One H1 heading (# ...)
+  3. A short direct answer starting with "Yes, we serve [town]..."
+  4. Services (## Services)
+  5. Service area (## Service Area)
+  6. 3 local questions and answers (## Local Questions and Answers, each question as ### ...)
+  7. A clear call to action (## Get in Touch) using only the contact details from the business profile.
+- Never fabricate AggregateRating, star ratings, or customer reviews. Only include a customer review quote when the owner supplied a real quote with a source in local_details.
 
 OUTPUT: strict JSON matching the schema. No prose outside JSON.`;
 
@@ -446,9 +461,26 @@ export interface AgentRunResult<T = unknown> {
   temperatureApplied: number | null;
   provider?: AiProvider;
   error?: string;
+  rateLimited?: boolean;
+  technicalError?: string;
 }
 
 export type ApprovalState = 'pending' | 'approved' | 'rejected';
+
+export interface LocalPageMeta {
+  town: string;
+  province: string;
+  service: string;
+  businessName: string;
+  website: string;
+  country: string;
+  areasServed?: string;
+  travelTime?: string;
+  jobExample?: string;
+  reviewQuote?: string;
+  reviewSource?: string;
+  needsLocalDetails?: boolean;
+}
 
 export interface ApprovalRecord {
   id: string;
@@ -462,6 +494,7 @@ export interface ApprovalRecord {
   reviewerNote: string;
   reviewedAt: string | null;
   lastVerification?: PublishVerificationResult | null;
+  localPage?: LocalPageMeta;
 }
 
 export interface PublishVerificationResult {

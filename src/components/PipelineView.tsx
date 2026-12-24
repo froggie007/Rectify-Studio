@@ -29,7 +29,13 @@ import type {
   PipelineStep,
   SearchProcessOutput,
 } from '../../shared/specs.ts';
-import { apiRunAgent } from '../lib/api.ts';
+import { GeminiBusyError, apiRunAgent } from '../lib/api.ts';
+import {
+  OWN_KEY_FALLBACK_PROMPT,
+  OwnKeyProviderError,
+  getProviderDisplayName,
+} from '../lib/aiProviders.ts';
+import { isPuterSignedIn, loadAiProvider } from '../lib/puterAI.ts';
 import {
   getBusinessMemoryForAgents,
   hasBusinessProfileContent,
@@ -82,6 +88,8 @@ export function PipelineView({
   onOpenApprovals,
   onOpenPreview,
   onOpenMemory,
+  onOpenSettings,
+  providerVersion = 0,
 }: {
   runs: PipelineRun[];
   onSaveRun: (run: PipelineRun) => void;
@@ -89,8 +97,11 @@ export function PipelineView({
   onOpenApprovals: () => void;
   onOpenPreview?: (id: string) => void;
   onOpenMemory?: () => void;
+  onOpenSettings?: () => void;
+  providerVersion?: number;
 }) {
   const [savedProfile, setSavedProfile] = useState<BusinessProfile | null>(() => loadBusinessProfile());
+  const puterNotConnected = providerVersion >= 0 && loadAiProvider() === 'puter' && !isPuterSignedIn();
 
   // Step navigation (1 to 5)
   const [step, setStep] = useState<number>(() => {
@@ -120,6 +131,8 @@ export function PipelineView({
   const [busy, setBusy] = useState(false);
   const [busyLabel, setBusyLabel] = useState('');
   const [error, setError] = useState<string | null>(null);
+  const [ownKeyFallbackOpen, setOwnKeyFallbackOpen] = useState(false);
+  const [ownKeyErrorDetail, setOwnKeyErrorDetail] = useState<string | null>(null);
   const [confirmationMessage, setConfirmationMessage] = useState<string | null>(null);
   const [isExample, setIsExample] = useState(false);
   const [exampleBanner, setExampleBanner] = useState<string | null>(null);
@@ -207,13 +220,15 @@ export function PipelineView({
     safeRemove('rectify_wizard_existing');
   };
 
-  const handleStartWorkflow = async () => {
+  const handleStartWorkflow = async (forceSharedGemini = false) => {
     const userRequest = `Company: ${companyName || 'My Startup'}. Offering: ${whatYouOffer}. Audience: ${whoIsItFor}. Request: ${goalDetail}`;
     
     setStep(4); // "Working on it" step
     setBusy(true);
     setBusyLabel('Planning execution with Orchestrator...');
     setError(null);
+    setOwnKeyFallbackOpen(false);
+    setOwnKeyErrorDetail(null);
 
     const runId = makeId('run');
     const businessMemory = getBusinessMemoryForAgents();
@@ -231,6 +246,13 @@ export function PipelineView({
         agentId: 'orchestrator',
         model,
         runtimeInput,
+        forceSharedGemini,
+        onBusyWait: (waiting) =>
+          setBusyLabel(
+            waiting
+              ? 'Waiting a few seconds because the AI is busy...'
+              : 'Planning execution with Orchestrator...'
+          ),
       });
 
       const step1: PipelineStep = {
@@ -273,6 +295,12 @@ export function PipelineView({
           model,
           runtimeInput: spInput,
           toolMode: 'live',
+          onBusyWait: (waiting) =>
+            setBusyLabel(
+              waiting
+                ? 'Waiting a few seconds because the AI is busy...'
+                : 'Researching your topic across AI search engines...'
+            ),
         });
 
         const step2: PipelineStep = {
@@ -305,6 +333,13 @@ export function PipelineView({
             agentId: 'content_rectify',
             model,
             runtimeInput: crInput,
+            forceSharedGemini,
+            onBusyWait: (waiting) =>
+              setBusyLabel(
+                waiting
+                  ? 'Waiting a few seconds because the AI is busy...'
+                  : 'Writing recommended content & rectification plan...'
+              ),
           });
 
           const step3: PipelineStep = {
@@ -330,11 +365,20 @@ export function PipelineView({
       setActiveRunId(currentRun.id);
       setStep(5); // Go to readable results card step
     } catch (err) {
-      const msg = err instanceof Error && err.message.includes('free checks')
-        ? err.message
-        : 'We couldn’t complete the content pipeline right now. Please check your inputs and try again, or try a simpler question.';
-      setError(msg);
-      setStep(3);
+      if (err instanceof OwnKeyProviderError) {
+        setOwnKeyErrorDetail(err.message);
+        setOwnKeyFallbackOpen(true);
+        setStep(3);
+      } else {
+        const msg =
+          err instanceof GeminiBusyError
+            ? err.message
+            : err instanceof Error && err.message.includes('free checks')
+              ? err.message
+              : 'We couldn’t complete the content pipeline right now. Please check your inputs and try again, or try a simpler question.';
+        setError(msg);
+        setStep(3);
+      }
     } finally {
       setBusy(false);
       setBusyLabel('');
@@ -410,6 +454,20 @@ export function PipelineView({
             </div>
           )}
         </div>
+
+        {puterNotConnected && step < 4 && (
+          <div className="p-3 rounded-xl bg-amber-50/70 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-xs text-amber-900 dark:text-amber-200">
+            Free AI (Puter) is not connected, so this check uses today's shared allowance.{' '}
+            <button
+              type="button"
+              aria-label="Connect Puter in Settings"
+              onClick={() => onOpenSettings?.()}
+              className="font-semibold underline hover:opacity-80"
+            >
+              Connect Puter in Settings.
+            </button>
+          </div>
+        )}
 
         {exampleBanner && step < 4 && (
           <div
@@ -726,13 +784,45 @@ export function PipelineView({
                 type="button"
                 aria-label="Start AI Analysis"
                 disabled={busy}
-                onClick={handleStartWorkflow}
+                onClick={() => handleStartWorkflow(false)}
                 className="btn-accent"
               >
                 {busy ? <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" /> : <Play className="w-4 h-4" aria-hidden="true" />}
                 <span>Start AI Analysis</span>
               </button>
             </div>
+            {ownKeyFallbackOpen && (
+              <div
+                role="alertdialog"
+                aria-modal="false"
+                aria-label="Chosen AI provider did not respond"
+                className="p-4 rounded-xl bg-amber-50 dark:bg-amber-950/50 border border-amber-300 dark:border-amber-700 space-y-3 text-sm text-amber-950 dark:text-amber-100"
+              >
+                <p className="font-semibold">{OWN_KEY_FALLBACK_PROMPT}</p>
+                {ownKeyErrorDetail && (
+                  <p className="text-xs text-amber-900 dark:text-amber-200">{ownKeyErrorDetail}</p>
+                )}
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => handleStartWorkflow(true)}
+                    className="px-4 py-2 rounded-lg bg-teal-700 hover:bg-teal-800 text-white text-xs font-semibold transition-colors"
+                  >
+                    Use shared AI
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOwnKeyFallbackOpen(false);
+                      setOwnKeyErrorDetail(null);
+                    }}
+                    className="px-4 py-2 rounded-lg border border-stone-300 dark:border-stone-600 bg-white dark:bg-stone-900 text-stone-700 dark:text-stone-300 text-xs font-semibold hover:bg-stone-100 dark:hover:bg-stone-800 transition-colors"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         )}
 
@@ -790,7 +880,7 @@ export function PipelineView({
                         if (!provider) return null;
                         return (
                           <span className="text-xs font-medium text-teal-800 dark:text-teal-300">
-                            {provider === 'puter' ? 'Answered with Puter' : 'Answered with Gemini'}
+                            Answered with {getProviderDisplayName(provider)}
                           </span>
                         );
                       })()}

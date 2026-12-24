@@ -27,6 +27,7 @@ interface PuterGlobal {
   auth?: {
     isSignedIn?: () => boolean;
     signIn?: () => Promise<unknown>;
+    signOut?: () => void | Promise<unknown>;
   };
   ai?: {
     chat?: (
@@ -45,7 +46,14 @@ declare global {
 export function loadAiProvider(): AiProvider {
   try {
     const saved = localStorage.getItem(AI_PROVIDER_STORAGE_KEY);
-    if (saved === 'gemini' || saved === 'puter') {
+    if (
+      saved === 'puter' ||
+      saved === 'openai' ||
+      saved === 'anthropic' ||
+      saved === 'gemini_byok' ||
+      saved === 'custom' ||
+      saved === 'gemini'
+    ) {
       return saved;
     }
   } catch {
@@ -70,25 +78,42 @@ export function isPuterAvailable(): boolean {
   );
 }
 
-export async function ensurePuterSignedIn(): Promise<boolean> {
+export function isPuterSignedIn(): boolean {
   if (!isPuterAvailable()) return false;
   const auth = window.puter?.auth;
-  if (!auth) return false;
+  if (!auth || typeof auth.isSignedIn !== 'function') return false;
   try {
-    if (typeof auth.isSignedIn === 'function' && auth.isSignedIn()) {
-      return true;
-    }
-    if (typeof auth.signIn === 'function') {
-      await auth.signIn();
-      if (typeof auth.isSignedIn === 'function') {
-        return Boolean(auth.isSignedIn());
-      }
-      return true;
-    }
-    return false;
+    return Boolean(auth.isSignedIn());
   } catch {
     return false;
   }
+}
+
+export async function connectPuter(): Promise<boolean> {
+  if (!isPuterAvailable()) return false;
+  const auth = window.puter?.auth;
+  if (!auth || typeof auth.signIn !== 'function') return false;
+  try {
+    await auth.signIn();
+    return isPuterSignedIn();
+  } catch {
+    return false;
+  }
+}
+
+export async function disconnectPuter(): Promise<void> {
+  if (!isPuterAvailable()) return;
+  const auth = window.puter?.auth;
+  if (!auth || typeof auth.signOut !== 'function') return;
+  try {
+    await auth.signOut();
+  } catch {
+    // Ignore sign-out errors
+  }
+}
+
+export async function ensurePuterSignedIn(): Promise<boolean> {
+  return isPuterSignedIn();
 }
 
 function extractPuterText(response: string | PuterChatResponse | null | undefined): string {

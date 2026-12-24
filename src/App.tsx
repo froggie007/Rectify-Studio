@@ -20,6 +20,8 @@ import {
   ChevronUp,
   Eye,
   BookOpen,
+  MapPin,
+  Plug,
 } from 'lucide-react';
 import type {
   ApprovalRecord,
@@ -53,12 +55,15 @@ import { WelcomeTour } from './components/WelcomeTour.tsx';
 import { SettingsModal } from './components/SettingsModal.tsx';
 import { HelpView } from './components/HelpView.tsx';
 import { BusinessMemoryView } from './components/BusinessMemoryView.tsx';
+import { LocalPagesView } from './components/LocalPagesView.tsx';
+import { ConnectAppsView } from './components/ConnectAppsView.tsx';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton.tsx';
 
-type NavView = 'home' | 'pipeline' | 'visibility' | 'memory' | 'approvals' | 'preview' | 'agents' | 'evals' | 'specs' | 'help';
+type NavView = 'home' | 'pipeline' | 'local_pages' | 'visibility' | 'memory' | 'approvals' | 'preview' | 'agents' | 'evals' | 'specs' | 'connect_apps' | 'help';
 
 const PRIMARY_NAV: Array<{ id: NavView; label: string; icon: typeof GitBranch }> = [
   { id: 'pipeline', label: 'Create content', icon: GitBranch },
+  { id: 'local_pages', label: 'Local pages', icon: MapPin },
   { id: 'visibility', label: 'AI Visibility Check', icon: TrendingUp },
   { id: 'memory', label: 'Business memory', icon: BookOpen },
   { id: 'approvals', label: 'Review and approve', icon: CheckSquare },
@@ -66,6 +71,7 @@ const PRIMARY_NAV: Array<{ id: NavView; label: string; icon: typeof GitBranch }>
 ];
 
 const ADVANCED_NAV: Array<{ id: NavView; label: string; icon: typeof GitBranch }> = [
+  { id: 'connect_apps', label: 'Connect other apps', icon: Plug },
   { id: 'agents', label: 'How the AI works', icon: TerminalSquare },
   { id: 'evals', label: 'Quality checks', icon: FlaskConical },
   { id: 'specs', label: 'Technical details', icon: FileCode2 },
@@ -85,6 +91,7 @@ export default function App() {
     return !localStorage.getItem('rectify_tour_completed');
   });
   const [showSettings, setShowSettings] = useState(false);
+  const [providerVersion, setProviderVersion] = useState(0);
   const [textSize, setTextSize] = useState<'normal' | 'large' | 'xlarge'>('normal');
   const [highContrast, setHighContrast] = useState(false);
 
@@ -145,6 +152,10 @@ export default function App() {
     }));
     setApprovals((prev) => [...records, ...prev]);
     handleSaveRun({ ...run, actionsQueued: true });
+  };
+
+  const handleQueueLocalPages = (records: ApprovalRecord[]) => {
+    setApprovals((prev) => [...records, ...prev]);
   };
 
   const handleUpdateApproval = (record: ApprovalRecord) => {
@@ -245,6 +256,57 @@ export default function App() {
             <HelpCircle className="w-4 h-4 shrink-0" aria-hidden="true" />
             <span>Help</span>
           </button>
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => setAdvancedOpen((prev) => !prev)}
+              aria-expanded={advancedOpen}
+              aria-haspopup="menu"
+              className={`flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg transition-all ${
+                ADVANCED_NAV.some((item) => item.id === view)
+                  ? 'bg-white dark:bg-stone-700 text-teal-800 dark:text-teal-300 shadow-xs font-semibold'
+                  : 'text-stone-600 dark:text-stone-400 hover:text-stone-900 dark:hover:text-stone-200'
+              }`}
+            >
+              <span>Advanced</span>
+              {advancedOpen ? (
+                <ChevronUp className="w-3.5 h-3.5" aria-hidden="true" />
+              ) : (
+                <ChevronDown className="w-3.5 h-3.5" aria-hidden="true" />
+              )}
+            </button>
+            {advancedOpen && (
+              <div
+                role="menu"
+                aria-label="Advanced pages"
+                className="absolute right-0 top-full mt-2 w-52 rounded-xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-700 shadow-xl p-1.5 z-50"
+              >
+                {ADVANCED_NAV.map((adv) => {
+                  const Icon = adv.icon;
+                  const active = view === adv.id;
+                  return (
+                    <button
+                      key={adv.id}
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setView(adv.id);
+                        setAdvancedOpen(false);
+                      }}
+                      className={`w-full flex items-center gap-2 px-3 py-2 text-xs font-medium rounded-lg transition-colors text-left ${
+                        active
+                          ? 'bg-teal-50 dark:bg-teal-950/70 text-teal-800 dark:text-teal-300 font-semibold'
+                          : 'text-stone-700 dark:text-stone-300 hover:bg-stone-100 dark:hover:bg-stone-800'
+                      }`}
+                    >
+                      <Icon className="w-4 h-4 shrink-0" aria-hidden="true" />
+                      <span>{adv.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
         </nav>
 
         {/* Right actions: Settings, Dark mode toggle & export */}
@@ -349,6 +411,16 @@ export default function App() {
               setView('preview');
             }}
             onOpenMemory={() => setView('memory')}
+            onOpenSettings={() => setShowSettings(true)}
+            providerVersion={providerVersion}
+          />
+        )}
+        {view === 'local_pages' && (
+          <LocalPagesView
+            onQueueLocalPages={handleQueueLocalPages}
+            onOpenApprovals={() => setView('approvals')}
+            onOpenSettings={() => setShowSettings(true)}
+            providerVersion={providerVersion}
           />
         )}
         {view === 'visibility' && (
@@ -357,6 +429,8 @@ export default function App() {
               setView('pipeline');
             }}
             onOpenMemory={() => setView('memory')}
+            onOpenSettings={() => setShowSettings(true)}
+            providerVersion={providerVersion}
           />
         )}
         {view === 'memory' && <BusinessMemoryView />}
@@ -394,6 +468,7 @@ export default function App() {
           />
         )}
         {view === 'specs' && <SpecsView />}
+        {view === 'connect_apps' && <ConnectAppsView />}
         {view === 'help' && <HelpView />}
       </main>
 
@@ -427,6 +502,8 @@ export default function App() {
               <span className="truncate max-w-[64px]">
                 {item.id === 'pipeline'
                   ? 'Create'
+                  : item.id === 'local_pages'
+                  ? 'Local'
                   : item.id === 'visibility'
                   ? 'Visibility'
                   : item.id === 'memory'
@@ -477,12 +554,16 @@ export default function App() {
 
       <SettingsModal
         isOpen={showSettings}
-        onClose={() => setShowSettings(false)}
+        onClose={() => {
+          setShowSettings(false);
+          setProviderVersion((v) => v + 1);
+        }}
         textSize={textSize}
         setTextSize={setTextSize}
         highContrast={highContrast}
         setHighContrast={setHighContrast}
         onReplayTour={() => setShowWelcomeTour(true)}
+        onProviderChange={() => setProviderVersion((v) => v + 1)}
       />
     </div>
   );

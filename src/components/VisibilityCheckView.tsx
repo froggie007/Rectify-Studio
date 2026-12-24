@@ -15,8 +15,14 @@ import {
 } from 'lucide-react';
 import { DEFAULT_MODEL, isSafeHttpUrl } from '../../shared/specs.ts';
 import type { AiProvider, SearchProcessOutput } from '../../shared/specs.ts';
-import { apiEvaluateVisibility, apiRunAgent, apiScanBusinessProfile } from '../lib/api.ts';
+import { GeminiBusyError, apiEvaluateVisibility, apiRunAgent, apiScanBusinessProfile } from '../lib/api.ts';
 import type { VisibilityMentionReport } from '../lib/api.ts';
+import {
+  OWN_KEY_FALLBACK_PROMPT,
+  OwnKeyProviderError,
+  getProviderDisplayName,
+} from '../lib/aiProviders.ts';
+import { isPuterSignedIn, loadAiProvider } from '../lib/puterAI.ts';
 import {
   addConfirmedMemoryFacts,
   addSuggestedMemoryFacts,
@@ -29,7 +35,7 @@ import {
   saveBusinessProfile,
   saveVisibilityLastView,
 } from '../lib/storage.ts';
-import type { BusinessProfile, MemoryCategory, SuggestedFactCandidate } from '../lib/storage.ts';
+import type { AgentMemoryFact, BusinessProfile, MemoryCategory, SuggestedFactCandidate } from '../lib/storage.ts';
 
 export type BudgetChoice = 'Nothing' | 'Under $50' | '$50 to $500' | 'More than $500';
 
@@ -98,11 +104,16 @@ export function saveVisibilityHistory(records: VisibilityCheckRecord[]): void {
 export function VisibilityCheckView({
   onFixForMe,
   onOpenMemory,
+  onOpenSettings,
+  providerVersion = 0,
 }: {
   onFixForMe: (request: string, domain: string) => void;
   onOpenMemory?: () => void;
+  onOpenSettings?: () => void;
+  providerVersion?: number;
 }) {
   const [savedProfile, setSavedProfile] = useState<BusinessProfile | null>(() => loadBusinessProfile());
+  const puterNotConnected = providerVersion >= 0 && loadAiProvider() === 'puter' && !isPuterSignedIn();
   const [history, setHistory] = useState<VisibilityCheckRecord[]>(() => loadVisibilityHistory());
   const [activeRecord, setActiveRecord] = useState<VisibilityCheckRecord | null>(() => {
     const lastView = loadVisibilityLastView();
@@ -156,6 +167,19 @@ export function VisibilityCheckView({
   const [busy, setBusy] = useState(false);
   const [busyLabel, setBusyLabel] = useState('');
   const [error, setError] = useState<string | null>(null);
+  const [errorTechnicalDetails, setErrorTechnicalDetails] = useState<string | null>(null);
+  const [pendingSharedFallback, setPendingSharedFallback] = useState<{
+    checkInput: VisibilityCheckInput;
+    combinedFindings: Array<Record<string, unknown>>;
+    businessMemory: AgentMemoryFact[];
+    searchReport: SearchProcessOutput | null;
+    rawFindingsCount: number;
+    groundedSourcesCount: number;
+    searchDiagnostics: VisibilityCheckRecord['searchDiagnostics'];
+    errorDetail: string;
+  } | null>(null);
+  const [scanBusyLabel, setScanBusyLabel] = useState('');
+  const [scanTechnicalDetails, setScanTechnicalDetails] = useState<string | null>(null);
   const [confirmationMessage, setConfirmationMessage] = useState<string | null>(null);
   const [isExample, setIsExample] = useState(false);
   const [exampleBanner, setExampleBanner] = useState<string | null>(null);
@@ -328,8 +352,11 @@ export function VisibilityCheckView({
     }
 
     setScanningWebsite(true);
+    setScanBusyLabel('Scanning website...');
     setScanError(null);
+    setScanTechnicalDetails(null);
     setError(null);
+    setErrorTechnicalDetails(null);
     setHasSavedFromScan(false);
     setSaveNotice(null);
 
@@ -338,6 +365,10 @@ export function VisibilityCheckView({
         businessName: cleanName,
         website: cleanSite,
         country: cleanCountry,
+        onBusyWait: (waiting) =>
+          setScanBusyLabel(
+            waiting ? 'Waiting a few seconds because the AI is busy...' : 'Scanning website...'
+          ),
       });
 
       setReviewData({
@@ -370,16 +401,23 @@ export function VisibilityCheckView({
       setIsExample(false);
       setExampleBanner(null);
     } catch (err) {
-      const rawMessage = err instanceof Error ? err.message : '';
-      const lower = rawMessage.toLowerCase();
-      if (lower.includes('free checks') || lower.includes('daily limit')) {
-        setScanError(rawMessage || "You have used today's free checks. Come back tomorrow.");
+      if (err instanceof GeminiBusyError) {
+        setScanError(err.message);
+        setScanTechnicalDetails(err.technicalError ?? null);
       } else {
-        setScanError('We could not read your website. It may block automated reading. You can type your details instead.');
+        const rawMessage = err instanceof Error ? err.message : '';
+        const lower = rawMessage.toLowerCase();
+        if (lower.includes('free checks') || lower.includes('daily limit')) {
+          setScanError(rawMessage || "You have used today's free checks. Come back tomorrow.");
+        } else {
+          setScanError('We could not read your website. It may block automated reading. You can type your details instead.');
+        }
+        setScanTechnicalDetails(null);
       }
       setShowManualDetails(true);
     } finally {
       setScanningWebsite(false);
+      setScanBusyLabel('');
     }
   };
 
@@ -489,6 +527,7 @@ export function VisibilityCheckView({
     setBusy(true);
     setBusyLabel('Searching AI search engines & evaluating visibility...');
     setError(null);
+    setErrorTechnicalDetails(null);
 
     const query = `Test whether "${businessName.trim()}"${website.trim() ? ` (${website.trim()})` : ''} appears when customers ask these real questions${country.trim() ? ` in ${country.trim()}` : ''}: ${searchQueries.join(' | ')}. For each customer question, list which businesses or websites are recommended or cited in the findings.`;
     const runtimeInput = {
@@ -516,6 +555,12 @@ export function VisibilityCheckView({
         model: DEFAULT_MODEL,
         runtimeInput,
         toolMode: 'live',
+        onBusyWait: (waiting) =>
+          setBusyLabel(
+            waiting
+              ? 'Waiting a few seconds because the AI is busy...'
+              : 'Searching AI search engines & evaluating visibility...'
+          ),
       });
 
       const searchReport = spResult.valid ? spResult.parsed : null;
@@ -591,13 +636,83 @@ export function VisibilityCheckView({
       }
 
       setBusyLabel('Evaluating the 5 visibility areas...');
+      setPendingSharedFallback(null);
 
-      // Rate findings with Puter first (when enabled/available), falling back to Gemini automatically.
+      // Rate findings with the chosen provider (Puter falls back quietly; own-key prompts before falling back).
       const businessMemory = getBusinessMemoryForAgents();
+      const payload = {
+        checkInput,
+        combinedFindings: combinedFindings as Array<Record<string, unknown>>,
+        businessMemory,
+        searchReport,
+        rawFindingsCount: rawFindings.length,
+        groundedSourcesCount: groundedSources.length,
+        searchDiagnostics,
+      };
+      await finishVisibilityEvaluation(payload, false);
+    } catch (err) {
+      if (err instanceof GeminiBusyError) {
+        setError(err.message);
+        setErrorTechnicalDetails(err.technicalError ?? null);
+      } else {
+        const rawMessage = err instanceof Error ? err.message : '';
+        const lower = rawMessage.toLowerCase();
+        let msg: string;
+        if (lower.includes('free checks') || lower.includes('daily limit') || lower.includes('limit reached')) {
+          msg = rawMessage.toLowerCase().includes('free checks')
+            ? rawMessage
+            : 'You have reached today’s daily limit for free checks. Your details are still saved—please try again tomorrow.';
+        } else if (
+          lower.includes('returned nothing') ||
+          lower.includes('no results') ||
+          lower.includes('no findings') ||
+          lower.includes('empty search')
+        ) {
+          msg = 'The search returned nothing for those questions. Your details are still saved—try adjusting your questions and try again.';
+        } else {
+          msg = 'Something went wrong with the search. Your details are still saved. Try again in a minute.';
+        }
+        setError(msg);
+        setErrorTechnicalDetails(null);
+      }
+      setStep(1);
+      saveVisibilityLastView({ showResult: false, recordId: null });
+    } finally {
+      setBusy(false);
+      setBusyLabel('');
+    }
+  };
+
+  const finishVisibilityEvaluation = async (
+    payload: {
+      checkInput: VisibilityCheckInput;
+      combinedFindings: Array<Record<string, unknown>>;
+      businessMemory: AgentMemoryFact[];
+      searchReport: SearchProcessOutput | null;
+      rawFindingsCount: number;
+      groundedSourcesCount: number;
+      searchDiagnostics: VisibilityCheckRecord['searchDiagnostics'];
+    },
+    forceSharedGemini: boolean
+  ) => {
+    try {
+      setStep(3);
+      setBusy(true);
+      setBusyLabel('Evaluating the 5 visibility areas...');
+      setError(null);
+      setErrorTechnicalDetails(null);
+
       const evalData = await apiEvaluateVisibility<VisibilityAreaResult>(
-        checkInput as unknown as Record<string, unknown>,
-        combinedFindings,
-        businessMemory
+        payload.checkInput as unknown as Record<string, unknown>,
+        payload.combinedFindings,
+        payload.businessMemory,
+        (waiting) =>
+          setBusyLabel(
+            waiting
+              ? 'Waiting a few seconds because the AI is busy...'
+              : 'Evaluating the 5 visibility areas...'
+          ),
+        forceSharedGemini
       );
       const areas: VisibilityAreaResult[] = Array.isArray(evalData.areas) ? evalData.areas : [];
 
@@ -608,16 +723,16 @@ export function VisibilityCheckView({
       const newRecord: VisibilityCheckRecord = {
         id: makeId('vis'),
         createdAt: new Date().toISOString(),
-        input: checkInput,
+        input: payload.checkInput,
         overallScore,
         areas,
-        summary: searchReport?.summary || 'Completed AI visibility audit.',
+        summary: payload.searchReport?.summary || 'Completed AI visibility audit.',
         provider: evalData.provider,
         mentionReport: evalData.mentionReport,
-        memoryFactsUsed: businessMemory.length,
-        sourcesCount: groundedSources.length,
-        findingsCount: rawFindings.length,
-        searchDiagnostics,
+        memoryFactsUsed: payload.businessMemory.length,
+        sourcesCount: payload.groundedSourcesCount,
+        findingsCount: payload.rawFindingsCount,
+        searchDiagnostics: payload.searchDiagnostics,
       };
 
       const suggestedCandidates: SuggestedFactCandidate[] = [];
@@ -655,36 +770,46 @@ export function VisibilityCheckView({
           ? ` Added ${learned.addedCount} ${learned.addedCount === 1 ? 'suggestion' : 'suggestions'} to Business memory.`
           : '';
 
+      setPendingSharedFallback(null);
       setHistory((prev) => [newRecord, ...prev]);
       setActiveRecord(newRecord);
       saveVisibilityLastView({ showResult: true, recordId: newRecord.id });
       setConfirmationMessage(`Done! Visibility check completed successfully.${learnedNotice}`);
       setTimeout(() => setConfirmationMessage(null), 4500);
-      setStep(4); // Results view
+      setStep(4);
     } catch (err) {
-      const rawMessage = err instanceof Error ? err.message : '';
-      const lower = rawMessage.toLowerCase();
-      let msg: string;
-      if (lower.includes('free checks') || lower.includes('daily limit') || lower.includes('limit reached')) {
-        msg = rawMessage.toLowerCase().includes('free checks')
-          ? rawMessage
-          : 'You have reached today’s daily limit for free checks. Your details are still saved—please try again tomorrow.';
-      } else if (
-        lower.includes('returned nothing') ||
-        lower.includes('no results') ||
-        lower.includes('no findings') ||
-        lower.includes('empty search')
-      ) {
-        msg = 'The search returned nothing for those questions. Your details are still saved—try adjusting your questions and try again.';
+      if (err instanceof OwnKeyProviderError) {
+        setPendingSharedFallback({
+          ...payload,
+          errorDetail: err.message,
+        });
+        setStep(1);
+        saveVisibilityLastView({ showResult: false, recordId: null });
       } else {
-        msg = 'Something went wrong with the search. Your details are still saved. Try again in a minute.';
+        throw err;
       }
-      setError(msg);
-      setStep(1);
-      saveVisibilityLastView({ showResult: false, recordId: null });
     } finally {
       setBusy(false);
       setBusyLabel('');
+    }
+  };
+
+  const handleUseSharedAiFallback = async () => {
+    if (!pendingSharedFallback) return;
+    const saved = pendingSharedFallback;
+    setPendingSharedFallback(null);
+    try {
+      await finishVisibilityEvaluation(saved, true);
+    } catch (err) {
+      if (err instanceof GeminiBusyError) {
+        setError(err.message);
+        setErrorTechnicalDetails(err.technicalError ?? null);
+      } else {
+        setError('Something went wrong with the rating step. Your details are still saved. Try again in a minute.');
+        setErrorTechnicalDetails(null);
+      }
+      setStep(1);
+      saveVisibilityLastView({ showResult: false, recordId: null });
     }
   };
 
@@ -771,21 +896,75 @@ export function VisibilityCheckView({
       {/* Step 1: Set up from website & simplified form */}
       {effectiveStep === 1 && (
         <div className="card-rounded p-6 sm:p-8 bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 space-y-6">
+          {puterNotConnected && (
+            <div className="p-3 rounded-xl bg-amber-50/70 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-xs text-amber-900 dark:text-amber-200">
+              Free AI (Puter) is not connected, so this check uses today's shared allowance.{' '}
+              <button
+                type="button"
+                aria-label="Connect Puter in Settings"
+                onClick={() => onOpenSettings?.()}
+                className="font-semibold underline hover:opacity-80"
+              >
+                Connect Puter in Settings.
+              </button>
+            </div>
+          )}
+
+          {pendingSharedFallback && (
+            <div
+              role="alertdialog"
+              aria-modal="false"
+              aria-label="Chosen AI provider did not respond"
+              className="p-4 rounded-xl bg-amber-50 dark:bg-amber-950/50 border border-amber-300 dark:border-amber-700 space-y-3 text-sm text-amber-950 dark:text-amber-100"
+            >
+              <p className="font-semibold">{OWN_KEY_FALLBACK_PROMPT}</p>
+              <p className="text-xs text-amber-900 dark:text-amber-200">
+                {pendingSharedFallback.errorDetail}
+              </p>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleUseSharedAiFallback}
+                  className="px-4 py-2 rounded-lg bg-teal-700 hover:bg-teal-800 text-white text-xs font-semibold transition-colors"
+                >
+                  Use shared AI
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPendingSharedFallback(null)}
+                  className="px-4 py-2 rounded-lg border border-stone-300 dark:border-stone-600 bg-white dark:bg-stone-900 text-stone-700 dark:text-stone-300 text-xs font-semibold hover:bg-stone-100 dark:hover:bg-stone-800 transition-colors"
+                >
+                  Cancel
+                </button>
+              </div>
+            </div>
+          )}
+
           {error && (
             <div
               role="alert"
-              className="p-4 bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800 rounded-xl text-sm text-red-800 dark:text-red-300 flex flex-wrap items-center justify-between gap-3"
+              className="p-4 bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800 rounded-xl text-sm text-red-800 dark:text-red-300 space-y-2"
             >
-              <span>{error}</span>
-              <button
-                type="button"
-                aria-label="Try running the visibility check again"
-                onClick={handleRunCheck}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-red-700 hover:bg-red-800 text-white text-xs font-semibold transition-colors shrink-0"
-              >
-                <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>Try again</span>
-              </button>
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <span>{error}</span>
+                <button
+                  type="button"
+                  aria-label="Try running the visibility check again"
+                  onClick={handleRunCheck}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-red-700 hover:bg-red-800 text-white text-xs font-semibold transition-colors shrink-0"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Try again</span>
+                </button>
+              </div>
+              {errorTechnicalDetails && (
+                <details className="text-xs text-red-700 dark:text-red-300">
+                  <summary className="cursor-pointer font-semibold">Technical details</summary>
+                  <pre className="mt-1 p-2 rounded-lg bg-white/80 dark:bg-stone-900 border border-red-200 dark:border-red-800 font-mono text-[11px] whitespace-pre-wrap break-words">
+                    {errorTechnicalDetails}
+                  </pre>
+                </details>
+              )}
             </div>
           )}
 
@@ -923,9 +1102,17 @@ export function VisibilityCheckView({
           {scanError && (
             <div
               role="alert"
-              className="p-4 bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800 rounded-xl text-sm text-red-800 dark:text-red-300"
+              className="p-4 bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800 rounded-xl text-sm text-red-800 dark:text-red-300 space-y-2"
             >
-              {scanError}
+              <span>{scanError}</span>
+              {scanTechnicalDetails && (
+                <details className="text-xs text-red-700 dark:text-red-300">
+                  <summary className="cursor-pointer font-semibold">Technical details</summary>
+                  <pre className="mt-1 p-2 rounded-lg bg-white/80 dark:bg-stone-900 border border-red-200 dark:border-red-800 font-mono text-[11px] whitespace-pre-wrap break-words">
+                    {scanTechnicalDetails}
+                  </pre>
+                </details>
+              )}
             </div>
           )}
 
@@ -996,7 +1183,7 @@ export function VisibilityCheckView({
                     {scanningWebsite ? (
                       <>
                         <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
-                        <span>Scanning website...</span>
+                        <span>{scanBusyLabel || 'Scanning website...'}</span>
                       </>
                     ) : (
                       <>
@@ -1543,7 +1730,7 @@ export function VisibilityCheckView({
                     </span>
                     {activeRecord.provider && (
                       <span className="text-xs font-medium text-teal-800 dark:text-teal-300">
-                        {activeRecord.provider === 'puter' ? 'Answered with Puter' : 'Answered with Gemini'}
+                        Answered with {getProviderDisplayName(activeRecord.provider)}
                       </span>
                     )}
                   </div>

@@ -56,6 +56,16 @@ export interface AgentMemoryFact {
   lastConfirmedAt: string | null;
 }
 
+export interface LocalTownEntry {
+  town: string;
+  province: string;
+  areasServed: string;
+  travelTime: string;
+  jobExample: string;
+  reviewQuote: string;
+  reviewSource: string;
+}
+
 export interface BusinessProfile {
   businessName: string;
   country: string;
@@ -65,6 +75,8 @@ export interface BusinessProfile {
   topQuestions: string;
   channels: string;
   budget: 'Nothing' | 'Under $50' | '$50 to $500' | 'More than $500';
+  localService?: string;
+  localTowns?: LocalTownEntry[];
 }
 
 export interface VisibilityLastView {
@@ -98,6 +110,29 @@ function removeKey(key: string): void {
   }
 }
 
+function sanitizeLocalTowns(raw: unknown): LocalTownEntry[] {
+  if (!Array.isArray(raw)) return [];
+  const out: LocalTownEntry[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const r = item as Record<string, unknown>;
+    const town = typeof r.town === 'string' ? r.town.trim().slice(0, 120) : '';
+    const province = typeof r.province === 'string' ? r.province.trim().slice(0, 120) : '';
+    if (!town) continue;
+    out.push({
+      town,
+      province,
+      areasServed: typeof r.areasServed === 'string' ? r.areasServed.slice(0, 400) : '',
+      travelTime: typeof r.travelTime === 'string' ? r.travelTime.slice(0, 160) : '',
+      jobExample: typeof r.jobExample === 'string' ? r.jobExample.slice(0, 600) : '',
+      reviewQuote: typeof r.reviewQuote === 'string' ? r.reviewQuote.slice(0, 500) : '',
+      reviewSource: typeof r.reviewSource === 'string' ? r.reviewSource.slice(0, 200) : '',
+    });
+    if (out.length >= 10) break;
+  }
+  return out;
+}
+
 export function hasBusinessProfileContent(profile: BusinessProfile | null): boolean {
   if (!profile) return false;
   return Boolean(
@@ -107,13 +142,17 @@ export function hasBusinessProfileContent(profile: BusinessProfile | null): bool
       profile.whatSells.trim() ||
       profile.customers.trim() ||
       profile.topQuestions.trim() ||
-      profile.channels.trim()
+      profile.channels.trim() ||
+      (profile.localService && profile.localService.trim()) ||
+      (Array.isArray(profile.localTowns) && profile.localTowns.length > 0)
   );
 }
 
 export function loadBusinessProfile(): BusinessProfile | null {
   const data = readJson<Partial<BusinessProfile> | null>(KEYS.businessProfile, null);
   if (!data || typeof data !== 'object') return null;
+  const localService = typeof data.localService === 'string' ? data.localService : '';
+  const localTowns = sanitizeLocalTowns(data.localTowns);
   const profile: BusinessProfile = {
     businessName: typeof data.businessName === 'string' ? data.businessName : '',
     country: typeof data.country === 'string' ? data.country : '',
@@ -129,6 +168,8 @@ export function loadBusinessProfile(): BusinessProfile | null {
       data.budget === 'More than $500'
         ? data.budget
         : 'Nothing',
+    ...(localService ? { localService } : {}),
+    ...(localTowns.length > 0 ? { localTowns } : {}),
   };
   return hasBusinessProfileContent(profile) ? profile : null;
 }
